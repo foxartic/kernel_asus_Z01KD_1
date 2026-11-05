@@ -84,6 +84,10 @@
 /* Maximum Allowed Size (128K) of Data Integrity Partition (DIP) for MDTP */
 #define MAX_DIP			0x20000
 
+/* A listener that dies mid-command can never answer; do not park the
+ * client on app_access_lock forever.
+ */
+#define QSEECOM_LSTNR_RESP_TIMEOUT_MS	20000
 #define RPMB_SERVICE			0x2000
 #define SSD_SERVICE			0x3000
 
@@ -1790,9 +1794,13 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 	int ret = 0;
 	int rc = 0;
 	uint32_t lstnr;
+	bool answered = false;
+	bool interrupted = false;
+	unsigned long deadline;
+	unsigned long remaining;
+	unsigned long flags;
 	struct qseecom_client_listener_data_irsp send_data_rsp = {0};
-	struct qseecom_client_listener_data_64bit_irsp send_data_rsp_64bit
-									= {0};
+	struct qseecom_client_listener_data_64bit_irsp send_data_rsp_64bit = {0};
 	struct qseecom_registered_listener_list *ptr_svc = NULL;
 	sigset_t new_sigset;
 	sigset_t old_sigset;
@@ -1856,37 +1864,52 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 		/* block all signals */
 		sigprocmask(SIG_SETMASK, &new_sigset, &old_sigset);
 
-		mutex_unlock(&listener_access_lock);
+		pr_debug("%s: clnt %d app %s waits for lstnr svc %d data\n",
+			__func__, data->client.app_id,
+			(char *)data->client.app_name, lstnr);
+
+		deadline = jiffies + msecs_to_jiffies(QSEECOM_LSTNR_RESP_TIMEOUT_MS);
 		do {
-			/*
-			 * When reentrancy is not supported, check global
-			 * send_resp_flag; otherwise, check this listener's
-			 * send_resp_flag.
-			 */
-			if (!qseecom.qsee_reentrancy_support &&
-				!wait_event_interruptible(qseecom.send_resp_wq,
-				__qseecom_listener_has_sent_rsp(
-						data, ptr_svc))) {
+			long left;
+
+			if (fatal_signal_pending(current)) {
+				pr_err("%s: clnt %d signalled waiting on lstnr svc %d\n",
+					__func__, data->client.app_id, lstnr);
+				interrupted = true;
 				break;
 			}
 
-			if (qseecom.qsee_reentrancy_support &&
-				!wait_event_interruptible(qseecom.send_resp_wq,
-				__qseecom_reentrancy_listener_has_sent_rsp(
-						data, ptr_svc))) {
-				break;
+			remaining = time_after(deadline, jiffies) ?
+					deadline - jiffies : 1;
+			if (qseecom.qsee_reentrancy_support) {
+				left = wait_event_freezable_timeout(qseecom.send_resp_wq,
+					__qseecom_reentrancy_listener_has_sent_rsp(data, ptr_svc),
+					remaining);
+				answered = __qseecom_reentrancy_listener_has_sent_rsp(data, ptr_svc);
+			} else {
+				left = wait_event_freezable_timeout(qseecom.send_resp_wq,
+					__qseecom_listener_has_sent_rsp(data),
+					remaining);
+				answered = __qseecom_listener_has_sent_rsp(data);
 			}
-		} while (1);
-		mutex_lock(&listener_access_lock);
+
+			if (left < 0)
+				interrupted = true;
+		} while (!answered && !data->abort && !interrupted &&
+			 time_after(deadline, jiffies));
+
 		/* restore signal mask */
 		sigprocmask(SIG_SETMASK, &old_sigset, NULL);
-		if (data->abort || ptr_svc->abort) {
-			pr_err("Abort clnt %d waiting on lstnr svc %d, ret %d",
-				data->client.app_id, lstnr, ret);
-			rc = -ENODEV;
-			status = QSEOS_RESULT_FAILURE;
-		} else {
+		if (answered && !data->abort) {
 			status = QSEOS_RESULT_SUCCESS;
+			rc = 0;
+		} else {
+			rc = data->abort ? -ENODEV :
+			     (interrupted ? -ERESTARTSYS : -ETIMEDOUT);
+			pr_err("Abort clnt %d app %s waiting on lstnr svc %d, rc %d\n",
+				data->client.app_id, (char *)data->client.app_name,
+				lstnr, rc);
+			status = QSEOS_RESULT_FAILURE;
 		}
 err_resp:
 		qseecom.send_resp_flag = 0;
