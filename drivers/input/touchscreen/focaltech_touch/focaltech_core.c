@@ -1951,7 +1951,10 @@ create_touch_proc_file();
 
     g_focal_touch_init_status = 1;
 
-    enable_irq(client->irq);
+    /* request_threaded_irq() already enables the IRQ.  Calling enable_irq()
+     * again here causes "Unbalanced enable for IRQ 74" in dmesg, with the
+     * call trace pointing at fts_ts_probe()+0x890.
+     */
 
     FTS_FUNC_EXIT();
     return 0;
