@@ -1,0 +1,25 @@
+# Software-crypto FBE (ext4-integrated fscrypt v1) for SDM660.
+# Contents: AES-256-XTS, filenames: AES-256-CTS (ARM64 CE available).
+# ICE/PFK intentionally off: Android 11 libfscrypt rejects the CAF
+# "+inlinecrypt_legacy" token, and whether the ICE-preferring build
+# contributed to fresh-install vold stalls is unproven - software
+# crypto only until root-caused. DM_CRYPT stays on (footer/adopted).
+CONFIG_EXT4_ENCRYPTION=y
+CONFIG_EXT4_FS_ENCRYPTION=y
+CONFIG_CRYPTO_XTS=y
+CONFIG_CRYPTO_CTS=y
+CONFIG_CRYPTO_CTR=y
+CONFIG_CRYPTO_HEH=y
+CONFIG_CRYPTO_SHA256=y
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_CBC=y
+CONFIG_CRYPTO_ECB=y
+CONFIG_KEYS=y
+CONFIG_ENCRYPTED_KEYS=y
+CONFIG_DM_CRYPT=y
+CONFIG_CRYPTO_AES_ARM64_CE_BLK=y
+CONFIG_CRYPTO_AES_ARM64_CE_CCM=y
+# CONFIG_PFK is not set
+# CONFIG_EXT4_FS_ICE_ENCRYPTION is not set
+# CONFIG_CRYPTO_DEV_QCOM_ICE is not set
+# CONFIG_MMC_SDHCI_MSM_ICE is not set
