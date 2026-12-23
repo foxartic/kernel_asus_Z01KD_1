@@ -1545,7 +1545,7 @@ int msm_vidc_destroy(struct msm_vidc_inst *inst)
 static void close_helper(struct kref *kref)
 {
 	struct msm_vidc_inst *inst = container_of(kref,
-					struct msm_vidc_inst, kref);
+				struct msm_vidc_inst, kref);
 
 	msm_vidc_destroy(inst);
 }
