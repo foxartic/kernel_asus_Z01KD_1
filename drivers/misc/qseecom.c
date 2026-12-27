@@ -1888,9 +1888,9 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 				answered = __qseecom_reentrancy_listener_has_sent_rsp(data, ptr_svc);
 			} else {
 				left = wait_event_freezable_timeout(qseecom.send_resp_wq,
-					__qseecom_listener_has_sent_rsp(data),
+					__qseecom_listener_has_sent_rsp(data, ptr_svc),
 					remaining);
-				answered = __qseecom_listener_has_sent_rsp(data);
+				answered = __qseecom_listener_has_sent_rsp(data, ptr_svc);
 			}
 
 			if (left < 0)

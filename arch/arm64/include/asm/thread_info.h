@@ -38,9 +38,6 @@ struct task_struct;
 
 #include <asm/stack_pointer.h>
 #include <asm/types.h>
-#include <linux/mutex.h>
-#include <linux/completion.h>
-#include <linux/rtmutex.h>
 
 typedef unsigned long mm_segment_t;
 

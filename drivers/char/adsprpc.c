@@ -97,14 +97,6 @@
 #define FASTRPC_STATIC_HANDLE_LISTENER (3)
 #define FASTRPC_STATIC_HANDLE_MAX (20)
 
-#ifdef CONFIG_MSM_ADSPRPC_SECURE_ENABLE
-#define DEFAULT_CHANNEL (SECURE_CHANNEL)
-#define NUM_DEVICES  2
-#else
-#define DEFAULT_CHANNEL (NON_SECURE_CHANNEL)
-#define NUM_DEVICES  1
-#endif
-
 #define PERF_END (void)0
 
 #define PERF(enb, cnt, ff) \
@@ -2340,7 +2332,6 @@ static int fastrpc_internal_munmap(struct fastrpc_file *fl,
 		return err;
 	}
 
-	mutex_lock(&fl->map_mutex);
 	VERIFY(err, !fastrpc_mmap_remove(fl, ud->vaddrout, ud->size, &map));
 	if (err)
 		goto bail;
@@ -3563,30 +3554,6 @@ bail:
 	kfree(range);
 	return err;
 }
-#ifdef CONFIG_MSM_ADSPRPC_SECURE_ENABLE
-static void configure_secure_channels(uint32_t secure_domains)
-{
-	struct fastrpc_apps *me = &gfa;
-	int ii = 0;
-	/*
-	 * secure_domains contains the bitmask of the secure channels
-	 *  Bit 0 - ADSP
-	 *  Bit 1 - MDSP
-	 *  Bit 2 - SLPI
-	 *  Bit 3 - CDSP
-	 */
-	for (ii = ADSP_DOMAIN_ID; ii <= CDSP_DOMAIN_ID; ++ii) {
-		int secure = (secure_domains >> ii) & 0x01;
-
-		me->channel[ii].secure = secure;
-	}
-}
-#else
-static void configure_secure_channels(uint32_t secure_domains)
-{
-	return;
-}
-#endif
 
 static void configure_secure_channels(uint32_t secure_domains)
 {
@@ -3703,7 +3670,6 @@ static int __init fastrpc_device_init(void)
 	struct device *dev = NULL;
 	struct device *secure_dev = NULL;
 	int err = 0, i;
-	struct device *secure_dev = NULL;
 
 	debugfs_root = debugfs_create_dir("adsprpc", NULL);
 	memset(me, 0, sizeof(*me));

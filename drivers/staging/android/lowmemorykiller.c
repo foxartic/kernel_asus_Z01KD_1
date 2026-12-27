@@ -46,6 +46,8 @@
 #include <linux/proc_fs.h>
 #include <linux/slab.h>
 #include <linux/poll.h>
+#include <linux/kmod.h>
+#include <linux/module.h>
 
 #define CREATE_TRACE_POINTS
 #include "trace/lowmemorykiller.h"

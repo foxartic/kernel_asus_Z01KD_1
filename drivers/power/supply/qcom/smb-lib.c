@@ -1,4 +1,4 @@
-/* Copyright (c) 2016-2018 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2016-2017 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -25,20 +25,6 @@
 #include "battery.h"
 #include "step-chg-jeita.h"
 #include "storm-watch.h"
-#ifdef CONFIG_MACH_ASUS_SDM660
-#include <linux/qpnp/qpnp-adc.h>
-#include <linux/gpio.h>
-#include <linux/fs.h>
-#include <linux/alarmtimer.h>
-#include <linux/wakelock.h>
-#include <linux/unistd.h>
-#include <linux/fcntl.h>
-#include <linux/slab.h>
-#include <linux/uaccess.h>
-#include "fg-core.h"
-
-#define	START_REPORT_BAT_TEMPRATURE	620
-#endif
 
 //ASUS BSP add include files +++
 #include "fg-core.h"
@@ -183,81 +169,6 @@ bool is_ubatlife_dischg(void)
 	return (ubatlife_chg_status == UBATLIFE_DISCHG_THD) && g_ubatterylife_enable_flag ? true: false;
 }
 //ASUS_BSP ---
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-extern struct smb_charger *smbchg_dev;
-extern struct timespec last_jeita_time;
-static struct alarm bat_alarm;
-extern struct gpio_control *global_gpio;
-static int ASUS_ADAPTER_ID;
-
-#ifdef CONFIG_MACH_ASUS_X01BD
-int custom_usb_presence;
-#endif
-void smblib_asus_monitor_start(struct smb_charger *chg, int time);
-bool smartchg_stop_flag;
-extern int charger_limit_enable_flag;
-extern int charger_limit_value;
-static bool asus_flow_processing;
-int asus_get_prop_batt_temp(struct smb_charger *chg);
-int asus_get_prop_batt_volt(struct smb_charger *chg);
-int asus_get_prop_batt_capacity(struct smb_charger *chg);
-int asus_get_prop_batt_health(struct smb_charger *chg);
-int asus_get_prop_usb_present(struct smb_charger *chg);
-
-enum ADAPTER_ID {
-	NONE = 0,
-	ASUS_750K,
-	ASUS_200K,
-	PB,
-	OTHERS,
-	ADC_NOT_READY,
-};
-
-static char *asus_id[] = {
-	"NONE",
-	"ASUS_750K",
-	"ASUS_200K",
-	"PB",
-	"OTHERS",
-	"ADC_NOT_READY"
-};
-
-char *health_type[] = {
-	"GOOD",
-	"COLD",
-	"COOL",
-	"WARM",
-	"OVERHEAT",
-	"OVERVOLT",
-	"OTHERS"
-};
-
-static void asus_smblib_rerun_aicl(struct smb_charger *chg)
-{
-	/* reg=1380, bit2=0, USBIN_AICL_EN=disable */
-	smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
-				USBIN_AICL_EN_BIT, 0);
-
-	/* Add a delay so that AICL successfully clears */
-	msleep(50);
-
-	/* reg=1380, bit2=0, USBIN_AICL_EN=enable */
-	smblib_masked_write(chg, USBIN_AICL_OPTIONS_CFG_REG,
-				USBIN_AICL_EN_BIT, USBIN_AICL_EN_BIT);
-}
-
-extern struct wake_lock asus_chg_lock;
-void asus_smblib_stay_awake(struct smb_charger *chg)
-{
-	wake_lock(&asus_chg_lock);
-}
-
-void asus_smblib_relax(struct smb_charger *chg)
-{
-	wake_unlock(&asus_chg_lock);
-}
-#endif
 
 static bool is_secure(struct smb_charger *chg, int addr)
 {
@@ -933,9 +844,6 @@ static void smblib_uusb_removal(struct smb_charger *chg)
 	int rc;
 	struct smb_irq_data *data;
 	struct storm_watch *wdata;
-#ifdef CONFIG_MACH_ASUS_SDM660
-	int val;
-#endif
 
 	cancel_delayed_work_sync(&chg->pl_enable_work);
 
@@ -960,8 +868,6 @@ static void smblib_uusb_removal(struct smb_charger *chg)
 	vote(chg->pl_enable_votable_indirect, USBIN_I_VOTER, false, 0);
 	vote(chg->pl_enable_votable_indirect, USBIN_V_VOTER, false, 0);
 	vote(chg->usb_icl_votable, SW_QC3_VOTER, false, 0);
-	vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, false, 0);
-	vote(chg->hvdcp_hw_inov_dis_votable, OV_VOTER, false, 0);
 
 	cancel_delayed_work_sync(&chg->hvdcp_detect_work);
 
@@ -998,46 +904,6 @@ static void smblib_uusb_removal(struct smb_charger *chg)
 	if (rc < 0)
 		smblib_err(chg,
 			"Couldn't un-vote DCP from USB ICL rc=%d\n", rc);
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-	if (gpio_is_valid(global_gpio->ADC_SW_EN)) {
-		pr_debug("smblib_uusb_removal gpio_is_valid gpio_ADC_SW_EN=%d\n",
-				global_gpio->ADC_SW_EN);
-
-		val = gpio_get_value(global_gpio->ADC_SW_EN);
-		if (val==1) {
-			rc = gpio_direction_output(global_gpio->ADC_SW_EN, 0);
-			if (rc)
-				pr_err("%s: failed to pull-low ADC_SW_EN-gpios59\n",
-					__func__);
-			else
-				pr_debug("%s: Pull low USBSW_S\n", __func__);
-		} else
-			pr_debug("%s: get USBSW_S gpio val %d\n", __func__, val);
-	}
-
-	val = gpio_get_value(global_gpio->ADCPWREN_PMI_GP1);
-	if (val == 1) {
-		rc = gpio_direction_output(global_gpio->ADCPWREN_PMI_GP1, 0);
-		if (rc)
-			pr_err("%s: failed to pull-low ADCPWREN_PMI_GP1-gpios34\n",
-				__func__);
-		else
-			pr_debug("%s: Pull low ADC_VH_EN\n", __func__);
-	} else
-		pr_debug("%s: get ADC_VH_EN gpio val %d\n", __func__,val);
-
-	cancel_delayed_work(&chg->asus_chg_flow_work);
-	cancel_delayed_work(&chg->asus_adapter_adc_work);
-	cancel_delayed_work(&chg->asus_min_monitor_work);
-	cancel_delayed_work(&chg->asus_batt_RTC_work);
-	alarm_cancel(&bat_alarm);
-
-	asus_flow_processing = 0;
-	ASUS_ADAPTER_ID = 0;
-
-	asus_smblib_relax(smbchg_dev);
-#endif
 }
 
 void smblib_suspend_on_debug_battery(struct smb_charger *chg)
@@ -1764,11 +1630,6 @@ static int _smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 			smblib_err(chg, "Couldn't enable OTG rc=%d\n", rc);
 	}
 
-#ifdef CONFIG_MACH_ASUS_SDM660
-	smblib_asus_monitor_start(smbchg_dev, 10000);
-	asus_smblib_stay_awake(chg);
-#endif
-
 	return rc;
 }
 
@@ -1792,8 +1653,6 @@ int smblib_vbus_regulator_enable(struct regulator_dev *rdev)
 	rc = _smblib_vbus_regulator_enable(rdev);
 	if (rc >= 0)
 		chg->otg_en = true;
-	else
-		vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, false, 0);
 
 unlock:
 	mutex_unlock(&chg->otg_oc_lock);
@@ -1817,14 +1676,6 @@ static int _smblib_vbus_regulator_disable(struct regulator_dev *rdev)
 	}
 
 	smblib_dbg(chg, PR_OTG, "disabling OTG\n");
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-	cancel_delayed_work(&chg->asus_min_monitor_work);
-	cancel_delayed_work(&chg->asus_batt_RTC_work);
-	alarm_cancel(&bat_alarm);
-	asus_smblib_relax(smbchg_dev);
-#endif
-
 	rc = smblib_write(chg, CMD_OTG_REG, 0);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't disable OTG regulator rc=%d\n", rc);
@@ -1885,27 +1736,6 @@ int smblib_get_prop_input_suspend(struct smb_charger *chg,
 		 && get_client_vote(chg->dc_suspend_votable, USER_VOTER);
 	return 0;
 }
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-int smblib_get_prop_charging_enabled(struct smb_charger *chg,
-					union power_supply_propval *val)
-{
-	val->intval = !((get_client_vote(chg->usb_icl_votable,
-			USER_VOTER) == 0) &&
-			get_client_vote(chg->dc_suspend_votable, USER_VOTER));
-
-	return 0;
-}
-
-int smblib_get_prop_adapter_id(struct smb_charger *chg,
-				union power_supply_propval *val)
-{
-	val->intval = ASUS_ADAPTER_ID;
-	smblib_err(chg, "adapter ID=%d\n", val->intval);
-
-	return 0;
-}
-#endif
 
 int smblib_get_prop_batt_present(struct smb_charger *chg,
 				union power_supply_propval *val)
@@ -2190,8 +2020,7 @@ int smblib_get_prop_batt_health(struct smb_charger *chg,
 		   stat);
 
 	if (stat & CHARGER_ERROR_STATUS_BAT_OV_BIT) {
-		rc = smblib_get_prop_from_bms(chg,
-				POWER_SUPPLY_PROP_VOLTAGE_NOW, &pval);
+		rc = smblib_get_prop_batt_voltage_now(chg, &pval);
 		if (!rc) {
 			/*
 			 * If Vbatt is within 40mV above Vfloat, then don't
@@ -2249,6 +2078,45 @@ int smblib_get_prop_input_current_limited(struct smb_charger *chg,
 	return 0;
 }
 
+int smblib_get_prop_batt_voltage_now(struct smb_charger *chg,
+				     union power_supply_propval *val)
+{
+	int rc;
+
+	if (!chg->bms_psy)
+		return -EINVAL;
+
+	rc = power_supply_get_property(chg->bms_psy,
+				       POWER_SUPPLY_PROP_VOLTAGE_NOW, val);
+	return rc;
+}
+
+int smblib_get_prop_batt_current_now(struct smb_charger *chg,
+				     union power_supply_propval *val)
+{
+	int rc;
+
+	if (!chg->bms_psy)
+		return -EINVAL;
+
+	rc = power_supply_get_property(chg->bms_psy,
+				       POWER_SUPPLY_PROP_CURRENT_NOW, val);
+	return rc;
+}
+
+int smblib_get_prop_batt_temp(struct smb_charger *chg,
+			      union power_supply_propval *val)
+{
+	int rc;
+
+	if (!chg->bms_psy)
+		return -EINVAL;
+
+	rc = power_supply_get_property(chg->bms_psy,
+				       POWER_SUPPLY_PROP_TEMP, val);
+	return rc;
+}
+
 int smblib_get_prop_batt_charge_done(struct smb_charger *chg,
 					union power_supply_propval *val)
 {
@@ -2284,17 +2152,16 @@ int smblib_get_prop_charge_qnovo_enable(struct smb_charger *chg,
 	return 0;
 }
 
-int smblib_get_prop_from_bms(struct smb_charger *chg,
-				enum power_supply_property psp,
-				union power_supply_propval *val)
+int smblib_get_prop_batt_charge_counter(struct smb_charger *chg,
+				     union power_supply_propval *val)
 {
 	int rc;
 
 	if (!chg->bms_psy)
 		return -EINVAL;
 
-	rc = power_supply_get_property(chg->bms_psy, psp, val);
-
+	rc = power_supply_get_property(chg->bms_psy,
+				       POWER_SUPPLY_PROP_CHARGE_COUNTER, val);
 	return rc;
 }
 
@@ -2325,35 +2192,6 @@ int smblib_set_prop_input_suspend(struct smb_charger *chg,
 	power_supply_changed(chg->batt_psy);
 	return rc;
 }
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-int smblib_set_prop_charging_enabled(struct smb_charger *chg,
-					const union power_supply_propval *val)
-{
-	int rc;
-
-	/* vote 0mA when suspended */
-	rc = vote(chg->usb_icl_votable, USER_VOTER, !(bool)val->intval, 0);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't vote to %s USB rc=%d\n",
-			(bool)val->intval ? "suspend" : "resume", rc);
-		return rc;
-	}
-
-	rc = vote(chg->dc_suspend_votable, USER_VOTER, !(bool)val->intval, 0);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't vote to %s DC rc=%d\n",
-			(bool)val->intval ? "suspend" : "resume", rc);
-		return rc;
-	}
-
-	smartchg_stop_flag = !(bool)val->intval;
-	pr_debug("%s : smartchg_stop_flag = %d\n", __func__, smartchg_stop_flag);
-	power_supply_changed(chg->batt_psy);
-
-	return rc;
-}
-#endif
 
 int smblib_set_prop_batt_capacity(struct smb_charger *chg,
 				  const union power_supply_propval *val)
@@ -2480,18 +2318,6 @@ static int smblib_dm_pulse(struct smb_charger *chg)
 	return rc;
 }
 
-static int smblib_force_vbus_voltage(struct smb_charger *chg, u8 val)
-{
-	int rc;
-
-	rc = smblib_masked_write(chg, CMD_HVDCP_2_REG, val, val);
-	if (rc < 0)
-		smblib_err(chg, "Couldn't write to CMD_HVDCP_2_REG rc=%d\n",
-				rc);
-
-	return rc;
-}
-
 int smblib_dp_dm(struct smb_charger *chg, int val)
 {
 	int target_icl_ua, rc = 0;
@@ -2542,21 +2368,6 @@ int smblib_dp_dm(struct smb_charger *chg, int val)
 						target_icl_ua - 100000);
 		smblib_dbg(chg, PR_PARALLEL, "ICL DOWN ICL=%d reduction=%d\n",
 				target_icl_ua, chg->usb_icl_delta_ua);
-		break;
-	case POWER_SUPPLY_DP_DM_FORCE_5V:
-		rc = smblib_force_vbus_voltage(chg, FORCE_5V_BIT);
-		if (rc < 0)
-			pr_err("Failed to force 5V\n");
-		break;
-	case POWER_SUPPLY_DP_DM_FORCE_9V:
-		rc = smblib_force_vbus_voltage(chg, FORCE_9V_BIT);
-		if (rc < 0)
-			pr_err("Failed to force 9V\n");
-		break;
-	case POWER_SUPPLY_DP_DM_FORCE_12V:
-		rc = smblib_force_vbus_voltage(chg, FORCE_12V_BIT);
-		if (rc < 0)
-			pr_err("Failed to force 12V\n");
 		break;
 	case POWER_SUPPLY_DP_DM_ICL_UP:
 	default:
@@ -2673,9 +2484,6 @@ int smblib_get_prop_usb_present(struct smb_charger *chg,
 	}
 
 	val->intval = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
-#ifdef CONFIG_MACH_ASUS_X01BD
-	custom_usb_presence = val->intval;
-#endif
 	return 0;
 }
 
@@ -2726,7 +2534,6 @@ int smblib_get_prop_usb_voltage_max(struct smb_charger *chg,
 {
 	switch (chg->real_charger_type) {
 	case POWER_SUPPLY_TYPE_USB_HVDCP:
-	case POWER_SUPPLY_TYPE_USB_HVDCP_3:
 	case POWER_SUPPLY_TYPE_USB_PD:
 		if (chg->smb_version == PM660_SUBTYPE)
 			val->intval = MICRO_9V;
@@ -2744,6 +2551,12 @@ int smblib_get_prop_usb_voltage_max(struct smb_charger *chg,
 int smblib_get_prop_usb_voltage_now(struct smb_charger *chg,
 				    union power_supply_propval *val)
 {
+	int rc = 0;
+
+	rc = smblib_get_prop_usb_present(chg, val);
+	if (rc < 0 || !val->intval)
+		return rc;
+
 	if (!chg->iio.usbin_v_chan ||
 		PTR_ERR(chg->iio.usbin_v_chan) == -EPROBE_DEFER)
 		chg->iio.usbin_v_chan = iio_channel_get(chg->dev, "usbin_v");
@@ -3028,11 +2841,7 @@ int smblib_get_prop_die_health(struct smb_charger *chg,
 
 #define SDP_CURRENT_UA			500000
 #define CDP_CURRENT_UA			1500000
-#ifdef CONFIG_MACH_ASUS_SDM660
-#define DCP_CURRENT_UA			2000000
-#else
 #define DCP_CURRENT_UA			1500000
-#endif
 #define HVDCP_CURRENT_UA		3000000
 #define TYPEC_DEFAULT_CURRENT_UA	900000
 #define TYPEC_MEDIUM_CURRENT_UA		1500000
@@ -3173,21 +2982,19 @@ int smblib_set_prop_typec_power_role(struct smb_charger *chg,
 		return -EINVAL;
 	}
 
-	if (chg->wa_flags & TYPEC_PBS_WA_BIT) {
-		if (power_role == UFP_EN_CMD_BIT) {
-			/* disable PBS workaround when forcing sink mode */
-			rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0x0);
-			if (rc < 0) {
-				smblib_err(chg, "Couldn't write to TM_IO_DTEST4_SEL rc=%d\n",
-					rc);
-			}
-		} else {
-			/* restore it back to 0xA5 */
-			rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0xA5);
-			if (rc < 0) {
-				smblib_err(chg, "Couldn't write to TM_IO_DTEST4_SEL rc=%d\n",
-					rc);
-			}
+	if (power_role == UFP_EN_CMD_BIT) {
+		/* disable PBS workaround when forcing sink mode */
+		rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0x0);
+		if (rc < 0) {
+			smblib_err(chg, "Couldn't write to TM_IO_DTEST4_SEL rc=%d\n",
+				rc);
+		}
+	} else {
+		/* restore it back to 0xA5 */
+		rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0xA5);
+		if (rc < 0) {
+			smblib_err(chg, "Couldn't write to TM_IO_DTEST4_SEL rc=%d\n",
+				rc);
 		}
 	}
 
@@ -3239,7 +3046,8 @@ int smblib_set_prop_pd_voltage_max(struct smb_charger *chg,
 	return rc;
 }
 
-static int __smblib_set_prop_pd_active(struct smb_charger *chg, bool pd_active)
+int smblib_set_prop_pd_active(struct smb_charger *chg,
+			      const union power_supply_propval *val)
 {
 	int rc;
 	bool orientation, sink_attached, hvdcp;
@@ -3310,7 +3118,7 @@ static int __smblib_set_prop_pd_active(struct smb_charger *chg, bool pd_active)
 		hvdcp = stat & QC_CHARGER_BIT;
 		vote(chg->apsd_disable_votable, PD_VOTER, false, 0);
 		vote(chg->pd_allowed_votable, PD_VOTER, true, 0);
-		vote(chg->usb_irq_enable_votable, PD_VOTER, false, 0);
+		vote(chg->usb_irq_enable_votable, PD_VOTER, true, 0);
 		vote(chg->hvdcp_disable_votable_indirect, PD_INACTIVE_VOTER,
 								false, 0);
 
@@ -3350,15 +3158,6 @@ static int __smblib_set_prop_pd_active(struct smb_charger *chg, bool pd_active)
 	smblib_update_usb_type(chg);
 	power_supply_changed(chg->usb_psy);
 	return rc;
-}
-
-int smblib_set_prop_pd_active(struct smb_charger *chg,
-			      const union power_supply_propval *val)
-{
-	if (!get_effective_result(chg->pd_allowed_votable))
-		return -EINVAL;
-
-	return __smblib_set_prop_pd_active(chg, val->intval);
 }
 
 int smblib_set_prop_ship_mode(struct smb_charger *chg,
@@ -3792,7 +3591,6 @@ int asus_get_batt_health(void)
 	else
 		return 6;
 }
-#endif
 
 void asus_typec_removal_function(struct smb_charger *chg)
 {
@@ -5109,8 +4907,7 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 		rc = smblib_request_dpdm(chg, true);
 		if (rc < 0)
 			smblib_err(chg, "Couldn't to enable DPDM rc=%d\n", rc);
-		if (chg->fcc_stepper_mode)
-			vote(chg->fcc_votable, FCC_STEPPER_VOTER, false, 0);
+
 		/* Schedule work to enable parallel charger */
 		vote(chg->awake_votable, PL_DELAY_VOTER, true, 0);
 		schedule_delayed_work(&chg->pl_enable_work,
@@ -5128,11 +4925,6 @@ void smblib_usb_plugin_locked(struct smb_charger *chg)
 						false, 0);
 			}
 		}
-
-		/* Force 1500mA FCC on removal */
-		if (chg->fcc_stepper_mode)
-			vote(chg->fcc_votable, FCC_STEPPER_VOTER,
-						true, 1500000);
 
 		rc = smblib_request_dpdm(chg, false);
 		if (rc < 0)
@@ -5263,33 +5055,6 @@ static void smblib_handle_sdp_enumeration_done(struct smb_charger *chg,
 		   rising ? "rising" : "falling");
 }
 
-#define MICRO_10P3V	10300000
-static void smblib_check_ov_condition(struct smb_charger *chg)
-{
-	union power_supply_propval pval = {0, };
-	int rc;
-
-	if (chg->wa_flags & OV_IRQ_WA_BIT) {
-		rc = power_supply_get_property(chg->usb_psy,
-			POWER_SUPPLY_PROP_VOLTAGE_NOW, &pval);
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't get current voltage, rc=%d\n",
-				rc);
-			return;
-		}
-
-		if (pval.intval > MICRO_10P3V) {
-			smblib_err(chg, "USBIN OV detected\n");
-			vote(chg->hvdcp_hw_inov_dis_votable, OV_VOTER, true,
-				0);
-			pval.intval = POWER_SUPPLY_DP_DM_FORCE_5V;
-			rc = power_supply_set_property(chg->batt_psy,
-				POWER_SUPPLY_PROP_DP_DM, &pval);
-			return;
-		}
-	}
-}
-
 #define QC3_PULSES_FOR_6V	5
 #define QC3_PULSES_FOR_9V	20
 #define QC3_PULSES_FOR_12V	35
@@ -5299,7 +5064,6 @@ static void smblib_hvdcp_adaptive_voltage_change(struct smb_charger *chg)
 	u8 stat;
 	int pulses;
 
-	smblib_check_ov_condition(chg);
 	power_supply_changed(chg->usb_main_psy);
 	if (chg->real_charger_type == POWER_SUPPLY_TYPE_USB_HVDCP) {
 		rc = smblib_read(chg, QC_CHANGE_STATUS_REG, &stat);
@@ -5430,14 +5194,6 @@ static void smblib_handle_hvdcp_check_timeout(struct smb_charger *chg,
 			/* enforce DCP ICL if specified */
 			vote(chg->usb_icl_votable, DCP_VOTER,
 				chg->dcp_icl_ua != -EINVAL, chg->dcp_icl_ua);
-
-		/*
-		 * if pd is not allowed, then set pd_active = false right here,
-		 * so that it starts the hvdcp engine
-		 */
-		if (!get_effective_result(chg->pd_allowed_votable) &&
-				!chg->micro_usb_mode)
-			__smblib_set_prop_pd_active(chg, 0);
 	}
 
 	smblib_dbg(chg, PR_INTERRUPT, "IRQ: smblib_handle_hvdcp_check_timeout %s\n",
@@ -5485,22 +5241,8 @@ static void smblib_force_legacy_icl(struct smb_charger *chg, int pst)
 		break;
 	case POWER_SUPPLY_TYPE_USB_DCP:
 		typec_mode = smblib_get_prop_typec_mode(chg);
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-		rc = smblib_read(chg, USBIN_CURRENT_LIMIT_CFG_REG, &USBIN_1_cc);
-		if (rc < 0)
-			pr_err("%s: Couldn't read fast_CURRENT_LIMIT_CFG_REG\n",
-				__func__);
-#endif
 		rp_ua = get_rp_based_dcp_current(chg, typec_mode);
 		vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true, rp_ua);
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-		rc = smblib_read(chg, USBIN_CURRENT_LIMIT_CFG_REG, &USBIN_1_cc);
-		if (rc < 0)
-			pr_err("%s: Couldn't read fast_CURRENT_LIMIT_CFG_REG\n",
-				__func__);
-#endif
 		break;
 	case POWER_SUPPLY_TYPE_USB_FLOAT:
 		/*
@@ -5654,165 +5396,8 @@ irqreturn_t smblib_handle_usb_source_change(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static int typec_try_sink(struct smb_charger *chg)
-{
-	union power_supply_propval val;
-	bool debounce_done, vbus_detected, sink;
-	u8 stat;
-	int exit_mode = ATTACHED_SRC, rc;
-
-	/* ignore typec interrupt while try.snk WIP */
-	chg->try_sink_active = true;
-
-	/* force SNK mode */
-	val.intval = POWER_SUPPLY_TYPEC_PR_SINK;
-	rc = smblib_set_prop_typec_power_role(chg, &val);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't set UFP mode rc=%d\n", rc);
-		goto try_sink_exit;
-	}
-
-	/* reduce Tccdebounce time to ~20ms */
-	rc = smblib_masked_write(chg, MISC_CFG_REG,
-			TCC_DEBOUNCE_20MS_BIT, TCC_DEBOUNCE_20MS_BIT);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't set MISC_CFG_REG rc=%d\n", rc);
-		goto try_sink_exit;
-	}
-
-	/*
-	 * give opportunity to the other side to be a SRC,
-	 * for tDRPTRY + Tccdebounce time
-	 */
-	msleep(120);
-
-	rc = smblib_read(chg, TYPE_C_STATUS_4_REG, &stat);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't read TYPE_C_STATUS_4 rc=%d\n",
-				rc);
-		goto try_sink_exit;
-	}
-
-	debounce_done = stat & TYPEC_DEBOUNCE_DONE_STATUS_BIT;
-
-	if (!debounce_done)
-		/*
-		 * The other side didn't switch to source, either it
-		 * is an adamant sink or is removed go back to showing Rp
-		 */
-		goto try_wait_src;
-
-	/*
-	 * We are in force sink mode and the other side has switched to
-	 * showing Rp. Config DRP in case the other side removes Rp so we
-	 * can quickly (20ms) switch to showing our Rp. Note that the spec
-	 * needs us to show Rp for 80mS while the drp DFP residency is just
-	 * 54mS. But 54mS is plenty time for us to react and force Rp for
-	 * the remaining 26mS.
-	 */
-	val.intval = POWER_SUPPLY_TYPEC_PR_DUAL;
-	rc = smblib_set_prop_typec_power_role(chg, &val);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't set DFP mode rc=%d\n",
-				rc);
-		goto try_sink_exit;
-	}
-
-	/*
-	 * while other side is Rp, wait for VBUS from it; exit if other side
-	 * removes Rp
-	 */
-	do {
-		rc = smblib_read(chg, TYPE_C_STATUS_4_REG, &stat);
-		if (rc < 0) {
-			smblib_err(chg, "Couldn't read TYPE_C_STATUS_4 rc=%d\n",
-					rc);
-			goto try_sink_exit;
-		}
-
-		debounce_done = stat & TYPEC_DEBOUNCE_DONE_STATUS_BIT;
-		vbus_detected = stat & TYPEC_VBUS_STATUS_BIT;
-
-		/* Successfully transitioned to ATTACHED.SNK */
-		if (vbus_detected && debounce_done) {
-			exit_mode = ATTACHED_SINK;
-			goto try_sink_exit;
-		}
-
-		/*
-		 * Ensure sink since drp may put us in source if other
-		 * side switches back to Rd
-		 */
-		sink = !(stat &  UFP_DFP_MODE_STATUS_BIT);
-
-		usleep_range(1000, 2000);
-	} while (debounce_done && sink);
-
-try_wait_src:
-	/*
-	 * Transition to trywait.SRC state. check if other side still wants
-	 * to be SNK or has been removed.
-	 */
-	val.intval = POWER_SUPPLY_TYPEC_PR_SOURCE;
-	rc = smblib_set_prop_typec_power_role(chg, &val);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't set UFP mode rc=%d\n", rc);
-		goto try_sink_exit;
-	}
-
-	/* Need to be in this state for tDRPTRY time, 75ms~150ms */
-	msleep(80);
-
-	rc = smblib_read(chg, TYPE_C_STATUS_4_REG, &stat);
-	if (rc < 0) {
-		smblib_err(chg, "Couldn't read TYPE_C_STATUS_4 rc=%d\n", rc);
-		goto try_sink_exit;
-	}
-
-	debounce_done = stat & TYPEC_DEBOUNCE_DONE_STATUS_BIT;
-
-	if (debounce_done)
-		/* the other side wants to be a sink */
-		exit_mode = ATTACHED_SRC;
-	else
-		/* the other side is detached */
-		exit_mode = UNATTACHED_SINK;
-
-try_sink_exit:
-	/* release forcing of SRC/SNK mode */
-	val.intval = POWER_SUPPLY_TYPEC_PR_DUAL;
-	rc = smblib_set_prop_typec_power_role(chg, &val);
-	if (rc < 0)
-		smblib_err(chg, "Couldn't set DFP mode rc=%d\n", rc);
-
-	/* revert Tccdebounce time back to ~120ms */
-	rc = smblib_masked_write(chg, MISC_CFG_REG, TCC_DEBOUNCE_20MS_BIT, 0);
-	if (rc < 0)
-		smblib_err(chg, "Couldn't set MISC_CFG_REG rc=%d\n", rc);
-
-	chg->try_sink_active = false;
-
-	return exit_mode;
-}
-
 static void typec_sink_insertion(struct smb_charger *chg)
 {
-	int exit_mode;
-
-	/*
-	 * Try.SNK entry status - ATTACHWAIT.SRC state and detected Rd-open
-	 * or RD-Ra for TccDebounce time.
-	 */
-
-	if (*chg->try_sink_enabled) {
-		exit_mode = typec_try_sink(chg);
-
-		if (exit_mode != ATTACHED_SRC) {
-			smblib_usb_typec_change(chg);
-			return;
-		}
-	}
-
 	/* when a sink is inserted we should not wait on hvdcp timeout to
 	 * enable pd
 	 */
@@ -5873,7 +5458,6 @@ static void smblib_handle_typec_removal(struct smb_charger *chg)
 	/* reset hvdcp voters */
 	vote(chg->hvdcp_disable_votable_indirect, VBUS_CC_SHORT_VOTER, true, 0);
 	vote(chg->hvdcp_disable_votable_indirect, PD_INACTIVE_VOTER, true, 0);
-	vote(chg->hvdcp_hw_inov_dis_votable, OV_VOTER, false, 0);
 
 	/* reset power delivery voters */
 	vote(chg->pd_allowed_votable, PD_VOTER, false, 0);
@@ -5890,7 +5474,6 @@ static void smblib_handle_typec_removal(struct smb_charger *chg)
 	vote(chg->pl_enable_votable_indirect, USBIN_V_VOTER, false, 0);
 	vote(chg->awake_votable, PL_DELAY_VOTER, false, 0);
 
-	vote(chg->usb_icl_votable, USBIN_USBIN_BOOST_VOTER, false, 0);
 	chg->vconn_attempts = 0;
 	chg->otg_attempts = 0;
 	chg->pulse_cnt = 0;
@@ -5948,13 +5531,10 @@ static void smblib_handle_typec_removal(struct smb_charger *chg)
 	if (rc < 0)
 		smblib_err(chg, "Couldn't enable HW cc_out rc=%d\n", rc);
 
-	/* restore crude sensor if PM660/PMI8998 */
-	if (chg->wa_flags & TYPEC_PBS_WA_BIT) {
-		rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0xA5);
-		if (rc < 0)
-			smblib_err(chg, "Couldn't restore crude sensor rc=%d\n",
-				rc);
-	}
+	/* restore crude sensor */
+	rc = smblib_write(chg, TM_IO_DTEST4_SEL, 0xA5);
+	if (rc < 0)
+		smblib_err(chg, "Couldn't restore crude sensor rc=%d\n", rc);
 
 	mutex_lock(&chg->vconn_oc_lock);
 	if (!chg->vconn_en)
@@ -6014,10 +5594,6 @@ static void smblib_handle_rp_change(struct smb_charger *chg, int typec_mode)
 {
 	int rp_ua;
 	const struct apsd_result *apsd = smblib_get_apsd_result(chg);
-#ifdef CONFIG_MACH_ASUS_SDM660
-	u8 USBIN_1_cc;
-	int rc;
-#endif
 
 	if ((apsd->pst != POWER_SUPPLY_TYPE_USB_DCP)
 		&& (apsd->pst != POWER_SUPPLY_TYPE_USB_FLOAT))
@@ -6049,21 +5625,8 @@ static void smblib_handle_rp_change(struct smb_charger *chg, int typec_mode)
 	smblib_dbg(chg, PR_MISC, "CC change old_mode=%d new_mode=%d\n",
 						chg->typec_mode, typec_mode);
 
-#ifdef CONFIG_MACH_ASUS_SDM660
-	rc = smblib_read(chg, USBIN_CURRENT_LIMIT_CFG_REG, &USBIN_1_cc);
-	if (rc < 0)
-		pr_err("%s: Couldn't read fast_CURRENT_LIMIT_CFG_REG\n",
-			__func__);
-#endif
 	rp_ua = get_rp_based_dcp_current(chg, typec_mode);
 	vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, true, rp_ua);
-
-#ifdef CONFIG_MACH_ASUS_SDM660
-	rc = smblib_read(chg, USBIN_CURRENT_LIMIT_CFG_REG, &USBIN_1_cc);
-	if (rc < 0)
-		pr_err("%s: Couldn't read fast_CURRENT_LIMIT_CFG_REG\n",
-			__func__);
-#endif
 }
 
 static void smblib_handle_typec_cc_state_change(struct smb_charger *chg)
@@ -6095,7 +5658,7 @@ static void smblib_handle_typec_cc_state_change(struct smb_charger *chg)
 				smblib_typec_mode_name[chg->typec_mode]);
 }
 
-void smblib_usb_typec_change(struct smb_charger *chg)
+static void smblib_usb_typec_change(struct smb_charger *chg)
 {
 	int rc;
 
@@ -6131,9 +5694,8 @@ irqreturn_t smblib_handle_usb_typec_change(int irq, void *data)
 		return IRQ_HANDLED;
 	}
 
-	if (chg->cc2_detach_wa_active || chg->typec_en_dis_active ||
-					 chg->try_sink_active) {
-		smblib_dbg(chg, PR_MISC | PR_INTERRUPT, "Ignoring since %s active\n",
+	if (chg->cc2_detach_wa_active || chg->typec_en_dis_active) {
+		smblib_dbg(chg, PR_INTERRUPT, "Ignoring since %s active\n",
 			chg->cc2_detach_wa_active ?
 			"cc2_detach_wa" : "typec_en_dis");
 		return IRQ_HANDLED;
@@ -6160,14 +5722,6 @@ irqreturn_t smblib_handle_high_duty_cycle(int irq, void *data)
 	struct smb_charger *chg = irq_data->parent_data;
 
 	chg->is_hdc = true;
-	/*
-	 * Disable usb IRQs after the flag set and re-enable IRQs after
-	 * the flag cleared in the delayed work queue, to avoid any IRQ
-	 * storming during the delays
-	 */
-	if (chg->irq_info[HIGH_DUTY_CYCLE_IRQ].irq)
-		disable_irq_nosync(chg->irq_info[HIGH_DUTY_CYCLE_IRQ].irq);
-
 	schedule_delayed_work(&chg->clear_hdc_work, msecs_to_jiffies(60));
 
 	return IRQ_HANDLED;
@@ -6346,8 +5900,6 @@ static void clear_hdc_work(struct work_struct *work)
 						clear_hdc_work.work);
 
 	chg->is_hdc = 0;
-	if (chg->irq_info[HIGH_DUTY_CYCLE_IRQ].irq)
-		enable_irq(chg->irq_info[HIGH_DUTY_CYCLE_IRQ].irq);
 }
 
 static void rdstd_cc2_detach_work(struct work_struct *work)
@@ -6645,9 +6197,7 @@ static void smblib_legacy_detection_work(struct work_struct *work)
 		smblib_err(chg, "Couldn't disable type-c rc=%d\n", rc);
 
 	/* wait for the adapter to turn off VBUS */
-	msleep(1000);
-
-	smblib_dbg(chg, PR_MISC, "legacy workaround enabling typec\n");
+	msleep(500);
 
 	rc = smblib_masked_write(chg,
 				TYPE_C_INTRPT_ENB_SOFTWARE_CTRL_REG,
@@ -6656,7 +6206,7 @@ static void smblib_legacy_detection_work(struct work_struct *work)
 		smblib_err(chg, "Couldn't enable type-c rc=%d\n", rc);
 
 	/* wait for type-c detection to complete */
-	msleep(400);
+	msleep(100);
 
 	rc = smblib_read(chg, TYPE_C_STATUS_5_REG, &stat);
 	if (rc < 0) {
@@ -6668,8 +6218,6 @@ static void smblib_legacy_detection_work(struct work_struct *work)
 	vote(chg->usb_icl_votable, LEGACY_UNKNOWN_VOTER, false, 0);
 	legacy = stat & TYPEC_LEGACY_CABLE_STATUS_BIT;
 	rp_high = chg->typec_mode == POWER_SUPPLY_TYPEC_SOURCE_HIGH;
-	smblib_dbg(chg, PR_MISC, "legacy workaround done legacy = %d rp_high = %d\n",
-			legacy, rp_high);
 	if (!legacy || !rp_high)
 		vote(chg->hvdcp_disable_votable_indirect, VBUS_CC_SHORT_VOTER,
 								false, 0);

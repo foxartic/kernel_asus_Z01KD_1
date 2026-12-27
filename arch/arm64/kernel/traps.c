@@ -340,23 +340,15 @@ void die(const char *str, struct pt_regs *regs, int err)
 {
 	enum bug_trap_type bug_type = BUG_TRAP_TYPE_NONE;
 	unsigned long flags = oops_begin();
-	int ret = 0;
+	int ret;
 
-	if (regs != NULL) {
-		if (!user_mode(regs))
-			bug_type = report_bug(regs->pc, regs);
-		if (bug_type != BUG_TRAP_TYPE_NONE)
-			str = "Oops - BUG";
+	if (!user_mode(regs))
+		bug_type = report_bug(regs->pc, regs);
+	if (bug_type != BUG_TRAP_TYPE_NONE)
+		str = "Oops - BUG";
 
 	ret = __die(str, err, regs);
 
-	if (in_interrupt()) {
-		printk("DIE: in int %s", str);
-    }
-	if (panic_on_oops) {
-		printk("DIE: %s", str);
-    }
-	
 	oops_end(flags, regs, ret);
 }
 

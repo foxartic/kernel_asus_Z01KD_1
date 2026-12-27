@@ -58,21 +58,6 @@ static void __iomem *msm_ps_hold;
 static phys_addr_t tcsr_boot_misc_detect;
 static void scm_disable_sdi(void);
 
-int g_force_ramdump = 0;
-static int set_download_mode(char *str)
-{
-	if ( strcmp("y", str) == 0 ) {
-		download_mode = 1;
-		g_force_ramdump = 1;
-	} else
-		download_mode = 0;
-
-	printk("download mode = %d\n",download_mode);
-	return 0;
-}
-__setup("RDUMP=", set_download_mode);
-//--- ASUS_BSP : set download mode cmdline
-
 /* Runtime could be only changed value once.
  * There is no API from TZ to re-enable the registers.
  * So the SDI cannot be re-enabled when it already by-passed.
@@ -99,7 +84,20 @@ static struct notifier_block panic_blk = {
 #endif
 
 static int dload_type = SCM_DLOAD_FULLDUMP;
-static int download_mode = 1;
+int download_mode = 1;
+int g_force_ramdump = 0;
+static int set_download_mode(char *str)
+{
+	if (strcmp("y", str) == 0) {
+		download_mode = 1;
+		g_force_ramdump = 1;
+	} else
+		download_mode = 0;
+
+	printk("download mode = %d\n", download_mode);
+	return 0;
+}
+__setup("RDUMP=", set_download_mode);
 static struct kobject dload_kobj;
 static void *dload_mode_addr, *dload_type_addr;
 static bool dload_mode_enabled;
@@ -403,9 +401,6 @@ static void msm_restart_prepare(const char *cmd)
 			}
 		} else if (!strncmp(cmd, "edl", 3)) {
 			enable_emergency_dload_mode();
-		//Asus_BSP +++ CVE-2017-13174
-		#endif
-		//Asus_BSP --- CVE-2017-13174
 		} else {
 			__raw_writel(0x77665501, restart_reason);
 		}

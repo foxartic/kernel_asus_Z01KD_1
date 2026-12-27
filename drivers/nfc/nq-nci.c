@@ -13,7 +13,6 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/fs.h>
-#include <linux/proc_fs.h>
 #include <linux/reboot.h>
 #include <linux/slab.h>
 #include <linux/irq.h>
@@ -45,7 +44,6 @@ static const struct of_device_id msm_match_table[] = {
 
 MODULE_DEVICE_TABLE(of, msm_match_table);
 
-#define PAGESIZE 512
 #define MAX_BUFFER_SIZE			(320)
 #define WAKEUP_SRC_TIMEOUT		(5000)
 #define MAX_RETRY_COUNT			3
@@ -79,8 +77,6 @@ struct nqx_dev {
 	u8 *kbuf;
 	struct nqx_platform_data *pdata;
 };
-
-static bool has_nfc;
 
 static int nfcc_reboot(struct notifier_block *notifier, unsigned long val,
 			void *v);
@@ -152,29 +148,6 @@ static irqreturn_t nqx_dev_irq_handler(int irq, void *dev_id)
 
 	return IRQ_HANDLED;
 }
-
-static ssize_t proc_has_nfc_show(struct file *file, char __user *user_buf,
-						size_t count, loff_t *ppos)
-{
-	int ret = 0;
-	char page[PAGESIZE] = {0};
-
-	if (has_nfc)
-		snprintf(page, PAGESIZE-1, "%s", "SUPPORTED");
-	else
-		snprintf(page, PAGESIZE-1, "%s", "NOT SUPPORTED");
-
-	ret = simple_read_from_buffer(user_buf, count, ppos, page,
-					strlen(page));
-	return ret;
-}
-
-static struct proc_dir_entry *has_nfc_proc = NULL;
-static const struct file_operations proc_has_nfc_fops = {
-	.read  = proc_has_nfc_show,
-	.open  = simple_open,
-	.owner = THIS_MODULE,
-};
 
 static ssize_t nfc_read(struct file *filp, char __user *buf,
 					size_t count, loff_t *offset)
@@ -358,32 +331,31 @@ int nfc_ioctl_power_states(struct file *filp, unsigned long arg)
 		 * interrupts to avoid spurious notifications to upper
 		 * layers.
 		 */
-#ifndef CONFIG_MACH_ASUS_SDM660
 		nqx_disable_irq(nqx_dev);
-#endif
 		dev_dbg(&nqx_dev->client->dev,
 			"gpio_set_value disable: %s: info: %p\n",
 			__func__, nqx_dev);
-		if (gpio_is_valid(nqx_dev->firm_gpio)) {
+		if (gpio_is_valid(nqx_dev->firm_gpio))
 			gpio_set_value(nqx_dev->firm_gpio, 0);
 		gpio_set_value(nqx_dev->en_gpio, 0);
 		r_clk = nqx_clock_deselect(nqx_dev);
 		if (r_clk < 0)
 			dev_err(&nqx_dev->client->dev, "unable to disable clock\n");
 		nqx_dev->nfc_ven_enabled = false;
+		/* hardware dependent delay */
+		msleep(100);
 	} else if (arg == 1) {
 		dev_dbg(&nqx_dev->client->dev,
 			"gpio_set_value enable: %s: info: %p\n",
 			__func__, nqx_dev);
-		if (gpio_is_valid(nqx_dev->firm_gpio)) {
+		if (gpio_is_valid(nqx_dev->firm_gpio))
 			gpio_set_value(nqx_dev->firm_gpio, 0);
-			usleep_range(10000, 10100);
-		}
 		gpio_set_value(nqx_dev->en_gpio, 1);
 		r_clk = nqx_clock_select(nqx_dev);
 		if (r_clk < 0)
 			dev_err(&nqx_dev->client->dev, "unable to enable clock\n");
 		nqx_dev->nfc_ven_enabled = true;
+		msleep(20);
 	} else if (arg == 2) {
 		/*
 		 * We are switching to Dowload Mode, toggle the enable pin
@@ -394,20 +366,15 @@ int nfc_ioctl_power_states(struct file *filp, unsigned long arg)
 			dev_err(&nqx_dev->client->dev, "enable irq for FW Dowload Mode.");
 			nqx_enable_irq(nqx_dev);
 		}
-#ifdef CONFIG_MACH_ASUS_SDM660
-		if (!nqx_dev->irq_enabled)
-			nqx_enable_irq(nqx_dev);
-#endif
 		gpio_set_value(nqx_dev->en_gpio, 1);
-		usleep_range(10000, 10100);
-		if (gpio_is_valid(nqx_dev->firm_gpio)) {
+		msleep(20);
+		if (gpio_is_valid(nqx_dev->firm_gpio))
 			gpio_set_value(nqx_dev->firm_gpio, 1);
-			usleep_range(10000, 10100);
-		}
+		msleep(20);
 		gpio_set_value(nqx_dev->en_gpio, 0);
-		usleep_range(10000, 10100);
+		msleep(100);
 		gpio_set_value(nqx_dev->en_gpio, 1);
-		usleep_range(10000, 10100);
+		msleep(20);
 	} else {
 		r = -ENOIOCTLCMD;
 	}
@@ -868,7 +835,7 @@ static int nqx_probe(struct i2c_client *client,
 			goto err_clkreq_gpio;
 		}
 	} else {
-		dev_warn(&client->dev,
+		dev_err(&client->dev,
 			"%s: clkreq gpio not provided\n", __func__);
 		goto err_firm_gpio;
 	}

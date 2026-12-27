@@ -32,8 +32,6 @@ ssize_t strscpy(char *, const char *, size_t);
 /* Wraps calls to strscpy()/memset(), no arch specific code required */
 ssize_t strscpy_pad(char *dest, const char *src, size_t count);
 
-
-extern char * stpcpy(char *, const char *);
 #ifndef __HAVE_ARCH_STRCAT
 extern char * strcat(char *, const char *);
 #endif
@@ -145,7 +143,6 @@ extern void * memscan(void *,int,__kernel_size_t);
 #endif
 #ifndef __HAVE_ARCH_MEMCMP
 extern int memcmp(const void *,const void *,__kernel_size_t);
-extern int bcmp(const void *, const void *, __kernel_size_t);
 #endif
 #ifndef __HAVE_ARCH_BCMP
 extern int bcmp(const void *,const void *,__kernel_size_t);

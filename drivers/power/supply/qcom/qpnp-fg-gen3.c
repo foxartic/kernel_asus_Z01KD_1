@@ -1,4 +1,4 @@
-/* Copyright (c) 2016-2020, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2016-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -626,21 +626,6 @@ static int fg_get_charge_raw(struct fg_chip *chip, int *val)
 	return 0;
 }
 
-#define BATT_SOC_32BIT	GENMASK(31, 0)
-static int fg_get_charge_counter_shadow(struct fg_chip *chip, int *val)
-{
-	int rc, batt_soc;
-
-	rc = fg_get_sram_prop(chip, FG_SRAM_BATT_SOC, &batt_soc);
-	if (rc < 0) {
-		pr_err("Error in getting BATT_SOC, rc=%d\n", rc);
-		return rc;
-	}
-
-	*val = div_u64((u32)batt_soc * chip->cl.learned_cc_uah, BATT_SOC_32BIT);
-	return 0;
-}
-
 static int fg_get_charge_counter(struct fg_chip *chip, int *val)
 {
 	int rc, cc_soc;
@@ -652,41 +637,6 @@ static int fg_get_charge_counter(struct fg_chip *chip, int *val)
 	}
 
 	*val = div_s64(cc_soc * chip->cl.learned_cc_uah, CC_SOC_30BIT);
-	return 0;
-}
-
-static int fg_get_jeita_threshold(struct fg_chip *chip,
-				enum jeita_levels level, int *temp_decidegC)
-{
-	int rc;
-	u8 val;
-	u16 reg;
-
-	switch (level) {
-	case JEITA_COLD:
-		reg = BATT_INFO_JEITA_TOO_COLD(chip);
-		break;
-	case JEITA_COOL:
-		reg = BATT_INFO_JEITA_COLD(chip);
-		break;
-	case JEITA_WARM:
-		reg = BATT_INFO_JEITA_HOT(chip);
-		break;
-	case JEITA_HOT:
-		reg = BATT_INFO_JEITA_TOO_HOT(chip);
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	rc = fg_read(chip, reg, &val, 1);
-	if (rc < 0) {
-		pr_err("Error in reading jeita level %d, rc=%d\n", level, rc);
-		return rc;
-	}
-
-	/* Resolution is 0.5C. Base is -30C. */
-	*temp_decidegC = (((5 * val) / 10) - 30) * 10;
 	return 0;
 }
 
@@ -826,19 +776,7 @@ static int fg_get_msoc(struct fg_chip *chip, int *msoc)
 	if (rc < 0)
 		return rc;
 
-	/*
-	 * To have better endpoints for 0 and 100, it is good to tune the
-	 * calculation discarding values 0 and 255 while rounding off. Rest
-	 * of the values 1-254 will be scaled to 1-99. DIV_ROUND_UP will not
-	 * be suitable here as it rounds up any value higher than 252 to 100.
-	 */
-	if (*msoc == FULL_SOC_RAW)
-		*msoc = 100;
-	else if (*msoc == 0)
-		*msoc = 0;
-	else
-		*msoc = DIV_ROUND_CLOSEST((*msoc - 1) * (FULL_CAPACITY - 2),
-				FULL_SOC_RAW - 2) + 1;
+	*msoc = DIV_ROUND_CLOSEST(*msoc * FULL_CAPACITY, FULL_SOC_RAW);
 	return 0;
 }
 
@@ -1127,6 +1065,12 @@ static int fg_get_batt_profile(struct fg_chip *chip)
 	return 0;
 }
 
+static inline void get_temp_setpoint(int threshold, u8 *val)
+{
+	/* Resolution is 0.5C. Base is -30C. */
+	*val = DIV_ROUND_CLOSEST((threshold + 30) * 10, 5);
+}
+
 static inline void get_batt_temp_delta(int delta, u8 *val)
 {
 	switch (delta) {
@@ -1262,7 +1206,7 @@ static int fg_batt_miss_irq_en_cb(struct votable *votable, void *data,
 		enable_irq_wake(chip->irqs[BATT_MISSING_IRQ].irq);
 	} else {
 		disable_irq_wake(chip->irqs[BATT_MISSING_IRQ].irq);
-		disable_irq_nosync(chip->irqs[BATT_MISSING_IRQ].irq);
+		disable_irq(chip->irqs[BATT_MISSING_IRQ].irq);
 	}
 
 	return 0;
@@ -1281,7 +1225,7 @@ static int fg_delta_bsoc_irq_en_cb(struct votable *votable, void *data,
 		enable_irq_wake(chip->irqs[BSOC_DELTA_IRQ].irq);
 	} else {
 		disable_irq_wake(chip->irqs[BSOC_DELTA_IRQ].irq);
-		disable_irq_nosync(chip->irqs[BSOC_DELTA_IRQ].irq);
+		disable_irq(chip->irqs[BSOC_DELTA_IRQ].irq);
 	}
 
 	return 0;
@@ -1361,21 +1305,6 @@ static bool is_parallel_charger_available(struct fg_chip *chip)
 		return false;
 
 	return true;
-}
-
-static int fg_prime_cc_soc_sw(struct fg_chip *chip, int cc_soc_sw)
-{
-	int rc;
-
-	rc = fg_sram_write(chip, chip->sp[FG_SRAM_CC_SOC_SW].addr_word,
-		chip->sp[FG_SRAM_CC_SOC_SW].addr_byte, (u8 *)&cc_soc_sw,
-		chip->sp[FG_SRAM_CC_SOC_SW].len, FG_IMA_ATOMIC);
-	if (rc < 0)
-		pr_err("Error in writing cc_soc_sw, rc=%d\n", rc);
-	else
-		fg_dbg(chip, FG_STATUS, "cc_soc_sw: %x\n", cc_soc_sw);
-
-	return rc;
 }
 
 static int fg_save_learned_cap_to_sram(struct fg_chip *chip)
@@ -1563,6 +1492,7 @@ static int fg_cap_learning_process_full_data(struct fg_chip *chip)
 	return 0;
 }
 
+#define BATT_SOC_32BIT	GENMASK(31, 0)
 static int fg_cap_learning_begin(struct fg_chip *chip, u32 batt_soc)
 {
 	int rc, cc_soc_sw, batt_soc_msb;
@@ -1581,13 +1511,16 @@ static int fg_cap_learning_begin(struct fg_chip *chip, u32 batt_soc)
 	/* Prime cc_soc_sw with battery SOC when capacity learning begins */
 	cc_soc_sw = div64_s64((int64_t)batt_soc * CC_SOC_30BIT,
 				BATT_SOC_32BIT);
-	rc = fg_prime_cc_soc_sw(chip, cc_soc_sw);
+	rc = fg_sram_write(chip, chip->sp[FG_SRAM_CC_SOC_SW].addr_word,
+		chip->sp[FG_SRAM_CC_SOC_SW].addr_byte, (u8 *)&cc_soc_sw,
+		chip->sp[FG_SRAM_CC_SOC_SW].len, FG_IMA_ATOMIC);
 	if (rc < 0) {
 		pr_err("Error in writing cc_soc_sw, rc=%d\n", rc);
 		goto out;
 	}
 
 	chip->cl.init_cc_soc_sw = cc_soc_sw;
+	chip->cl.active = true;
 	fg_dbg(chip, FG_CAP_LEARN, "Capacity learning started @ battery SOC %d init_cc_soc_sw:%d\n",
 		batt_soc_msb, chip->cl.init_cc_soc_sw);
 out:
@@ -1607,7 +1540,9 @@ static int fg_cap_learning_done(struct fg_chip *chip)
 
 	/* Write a FULL value to cc_soc_sw */
 	cc_soc_sw = CC_SOC_30BIT;
-	rc = fg_prime_cc_soc_sw(chip, cc_soc_sw);
+	rc = fg_sram_write(chip, chip->sp[FG_SRAM_CC_SOC_SW].addr_word,
+		chip->sp[FG_SRAM_CC_SOC_SW].addr_byte, (u8 *)&cc_soc_sw,
+		chip->sp[FG_SRAM_CC_SOC_SW].len, FG_IMA_ATOMIC);
 	if (rc < 0) {
 		pr_err("Error in writing cc_soc_sw, rc=%d\n", rc);
 		goto out;
@@ -1621,9 +1556,8 @@ out:
 #define FULL_SOC_RAW	255
 static void fg_cap_learning_update(struct fg_chip *chip)
 {
-	int rc, batt_soc, batt_soc_msb, cc_soc_sw;
+	int rc, batt_soc, batt_soc_msb;
 	bool input_present = is_input_present(chip);
-	bool prime_cc = false;
 
 	mutex_lock(&chip->cl.lock);
 
@@ -1635,9 +1569,6 @@ static void fg_cap_learning_update(struct fg_chip *chip)
 		chip->cl.init_cc_uah = 0;
 		goto out;
 	}
-
-	if (chip->charge_status == chip->prev_charge_status)
-		goto out;
 
 	rc = fg_get_sram_prop(chip, FG_SRAM_BATT_SOC, &batt_soc);
 	if (rc < 0) {
@@ -1655,12 +1586,8 @@ static void fg_cap_learning_update(struct fg_chip *chip)
 			|| chip->charge_status == POWER_SUPPLY_STATUS_NOT_QUICK_CHARGING) {
 			rc = fg_cap_learning_begin(chip, batt_soc);
 			chip->cl.active = (rc == 0);
-		} else {
-			if ((chip->charge_status ==
-					POWER_SUPPLY_STATUS_DISCHARGING) ||
-					chip->charge_done)
-				prime_cc = true;
 		}
+
 	} else {
 		if (chip->charge_done) {
 			rc = fg_cap_learning_done(chip);
@@ -1678,7 +1605,6 @@ static void fg_cap_learning_update(struct fg_chip *chip)
 					 batt_soc_msb);
 				chip->cl.active = false;
 				chip->cl.init_cc_uah = 0;
-				prime_cc = true;
 			}
 		}
 
@@ -1695,27 +1621,8 @@ static void fg_cap_learning_update(struct fg_chip *chip)
 					batt_soc_msb);
 				chip->cl.active = false;
 				chip->cl.init_cc_uah = 0;
-				prime_cc = true;
 			}
 		}
-	}
-
-	/*
-	 * Prime CC_SOC_SW when the device is not charging or during charge
-	 * termination when the capacity learning is not active.
-	 */
-
-	if (prime_cc) {
-		if (chip->charge_done)
-			cc_soc_sw = CC_SOC_30BIT;
-		else
-			cc_soc_sw = div_u64((u32)batt_soc *
-					CC_SOC_30BIT, BATT_SOC_32BIT);
-
-		rc = fg_prime_cc_soc_sw(chip, cc_soc_sw);
-		if (rc < 0)
-			pr_err("Error in writing cc_soc_sw, rc=%d\n",
-				rc);
 	}
 
 out:
@@ -2101,44 +2008,6 @@ static int fg_rconn_config(struct fg_chip *chip)
 	return 0;
 }
 
-static int fg_set_jeita_threshold(struct fg_chip *chip,
-				enum jeita_levels level, int temp_decidegC)
-{
-	int rc;
-	u8 val;
-	u16 reg;
-
-	if (temp_decidegC < -300 || temp_decidegC > 970)
-		return -EINVAL;
-
-	/* Resolution is 0.5C. Base is -30C. */
-	val = DIV_ROUND_CLOSEST(((temp_decidegC / 10) + 30) * 10, 5);
-	switch (level) {
-	case JEITA_COLD:
-		reg = BATT_INFO_JEITA_TOO_COLD(chip);
-		break;
-	case JEITA_COOL:
-		reg = BATT_INFO_JEITA_COLD(chip);
-		break;
-	case JEITA_WARM:
-		reg = BATT_INFO_JEITA_HOT(chip);
-		break;
-	case JEITA_HOT:
-		reg = BATT_INFO_JEITA_TOO_HOT(chip);
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	rc = fg_write(chip, reg, &val, 1);
-	if (rc < 0) {
-		pr_err("Error in setting jeita level %d, rc=%d\n", level, rc);
-		return rc;
-	}
-
-	return 0;
-}
-
 static int fg_set_constant_chg_voltage(struct fg_chip *chip, int volt_uv)
 {
 	u8 buf[2];
@@ -2188,20 +2057,11 @@ static int fg_set_recharge_soc(struct fg_chip *chip, int recharge_soc)
 
 static int fg_adjust_recharge_soc(struct fg_chip *chip)
 {
-	union power_supply_propval prop = {0, };
 	int rc, msoc, recharge_soc, new_recharge_soc = 0;
 	bool recharge_soc_status;
 
 	if (!chip->dt.auto_recharge_soc)
 		return 0;
-
-	rc = power_supply_get_property(chip->batt_psy, POWER_SUPPLY_PROP_HEALTH,
-		&prop);
-	if (rc < 0) {
-		pr_err("Error in getting battery health, rc=%d\n", rc);
-		return rc;
-	}
-	chip->health = prop.intval;
 
 	recharge_soc = chip->dt.recharge_soc_thr;
 	recharge_soc_status = chip->recharge_soc_adjusted;
@@ -2230,15 +2090,8 @@ static int fg_adjust_recharge_soc(struct fg_chip *chip)
 				return 0;
 			}
 		} else {
-			if (!chip->recharge_soc_adjusted)
-				return 0;
-
-			if (chip->health != POWER_SUPPLY_HEALTH_GOOD)
-				return 0;
-
-			/* Restore the default value */
-			new_recharge_soc = recharge_soc;
-			chip->recharge_soc_adjusted = false;
+			/* Charging, do nothing */
+			return 0;
 		}
 	} else {
 		/* Restore the default value */
@@ -2326,66 +2179,10 @@ static int fg_slope_limit_config(struct fg_chip *chip, int batt_temp)
 	return 0;
 }
 
-static int __fg_esr_filter_config(struct fg_chip *chip,
-				enum esr_filter_status esr_flt_sts)
+static int fg_esr_filter_config(struct fg_chip *chip, int batt_temp)
 {
-	u8 esr_tight_flt, esr_broad_flt;
-	int esr_tight_flt_upct, esr_broad_flt_upct;
-	int rc;
-
-	if (esr_flt_sts == chip->esr_flt_sts)
-		return 0;
-
-	if (esr_flt_sts == ROOM_TEMP) {
-		esr_tight_flt_upct = chip->dt.esr_tight_flt_upct;
-		esr_broad_flt_upct = chip->dt.esr_broad_flt_upct;
-	} else if (esr_flt_sts == LOW_TEMP) {
-		esr_tight_flt_upct = chip->dt.esr_tight_lt_flt_upct;
-		esr_broad_flt_upct = chip->dt.esr_broad_lt_flt_upct;
-	} else if (esr_flt_sts == RELAX_TEMP) {
-		esr_tight_flt_upct = chip->dt.esr_tight_rt_flt_upct;
-		esr_broad_flt_upct = chip->dt.esr_broad_rt_flt_upct;
-	} else {
-		pr_err("Unknown esr filter config\n");
-		return 0;
-	}
-
-	fg_encode(chip->sp, FG_SRAM_ESR_TIGHT_FILTER, esr_tight_flt_upct,
-		&esr_tight_flt);
-	rc = fg_sram_write(chip, chip->sp[FG_SRAM_ESR_TIGHT_FILTER].addr_word,
-			chip->sp[FG_SRAM_ESR_TIGHT_FILTER].addr_byte,
-			&esr_tight_flt,
-			chip->sp[FG_SRAM_ESR_TIGHT_FILTER].len, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing ESR LT tight filter, rc=%d\n", rc);
-		return rc;
-	}
-
-	fg_encode(chip->sp, FG_SRAM_ESR_BROAD_FILTER, esr_broad_flt_upct,
-		&esr_broad_flt);
-	rc = fg_sram_write(chip, chip->sp[FG_SRAM_ESR_BROAD_FILTER].addr_word,
-			chip->sp[FG_SRAM_ESR_BROAD_FILTER].addr_byte,
-			&esr_broad_flt,
-			chip->sp[FG_SRAM_ESR_BROAD_FILTER].len, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in writing ESR LT broad filter, rc=%d\n", rc);
-		return rc;
-	}
-
-	chip->esr_flt_sts = esr_flt_sts;
-	fg_dbg(chip, FG_STATUS, "applied ESR filter %d values\n", esr_flt_sts);
-	return 0;
-}
-
-#define DT_IRQ_COUNT			3
-#define DELTA_TEMP_IRQ_TIME_MS		300000
-#define ESR_FILTER_ALARM_TIME_MS	900000
-static int fg_esr_filter_config(struct fg_chip *chip, int batt_temp,
-				bool override)
-{
-	enum esr_filter_status esr_flt_sts = ROOM_TEMP;
-	bool qnovo_en, input_present, count_temp_irq = false;
-	s64 time_ms;
+	u8 esr_tight_lt_flt, esr_broad_lt_flt;
+	bool cold_temp = false;
 	int rc;
 
 	/*
@@ -2395,47 +2192,6 @@ static int fg_esr_filter_config(struct fg_chip *chip, int batt_temp,
 	if (batt_temp < -210)
 		return 0;
 
-	qnovo_en = is_qnovo_en(chip);
-	input_present = is_input_present(chip);
-
-	/*
-	 * If Qnovo is enabled, after hitting a lower battery temperature of
-	 * say 6 C, count the delta battery temperature interrupts for a
-	 * certain period of time when the battery temperature increases.
-	 * Switch to relaxed filter coefficients once the temperature increase
-	 * is qualified so that ESR accuracy can be improved.
-	 */
-	if (qnovo_en && !override) {
-		if (input_present) {
-			if (chip->esr_flt_sts == RELAX_TEMP) {
-				/* do nothing */
-				return 0;
-			}
-
-			count_temp_irq =  true;
-			if (chip->delta_temp_irq_count) {
-				/* Don't count when temperature is dropping. */
-				if (batt_temp <= chip->last_batt_temp)
-					count_temp_irq = false;
-			} else {
-				/*
-				 * Starting point for counting. Check if the
-				 * temperature is qualified.
-				 */
-				if (batt_temp > chip->dt.esr_flt_rt_switch_temp)
-					count_temp_irq = false;
-				else
-					chip->last_delta_temp_time =
-						ktime_get();
-			}
-		} else {
-			chip->delta_temp_irq_count = 0;
-			rc = alarm_try_to_cancel(&chip->esr_filter_alarm);
-			if (rc < 0)
-				pr_err("Couldn't cancel esr_filter_alarm\n");
-		}
-	}
-
 	/*
 	 * If battery temperature is lesser than 10 C (default), then apply the
 	 * ESR low temperature tight and broad filter values to ESR room
@@ -2443,78 +2199,45 @@ static int fg_esr_filter_config(struct fg_chip *chip, int batt_temp,
 	 * than 10 C, then apply back the room temperature ESR filter
 	 * coefficients to ESR room temperature tight and broad filters.
 	 */
-	if (batt_temp > chip->dt.esr_flt_switch_temp)
-		esr_flt_sts = ROOM_TEMP;
-	else
-		esr_flt_sts = LOW_TEMP;
-
-	if (count_temp_irq) {
-		time_ms = ktime_ms_delta(ktime_get(),
-				chip->last_delta_temp_time);
-		chip->delta_temp_irq_count++;
-		fg_dbg(chip, FG_STATUS, "dt_irq_count: %d\n",
-			chip->delta_temp_irq_count);
-
-		if (chip->delta_temp_irq_count >= DT_IRQ_COUNT
-			&& time_ms <= DELTA_TEMP_IRQ_TIME_MS) {
-			fg_dbg(chip, FG_STATUS, "%d interrupts in %lld ms\n",
-				chip->delta_temp_irq_count, time_ms);
-			esr_flt_sts = RELAX_TEMP;
-		}
+	if (batt_temp > chip->dt.esr_flt_switch_temp
+		&& chip->esr_flt_cold_temp_en) {
+		fg_encode(chip->sp, FG_SRAM_ESR_TIGHT_FILTER,
+			chip->dt.esr_tight_flt_upct, &esr_tight_lt_flt);
+		fg_encode(chip->sp, FG_SRAM_ESR_BROAD_FILTER,
+			chip->dt.esr_broad_flt_upct, &esr_broad_lt_flt);
+	} else if (batt_temp <= chip->dt.esr_flt_switch_temp
+			&& !chip->esr_flt_cold_temp_en) {
+		fg_encode(chip->sp, FG_SRAM_ESR_TIGHT_FILTER,
+			chip->dt.esr_tight_lt_flt_upct, &esr_tight_lt_flt);
+		fg_encode(chip->sp, FG_SRAM_ESR_BROAD_FILTER,
+			chip->dt.esr_broad_lt_flt_upct, &esr_broad_lt_flt);
+		cold_temp = true;
+	} else {
+		return 0;
 	}
 
-	rc = __fg_esr_filter_config(chip, esr_flt_sts);
-	if (rc < 0)
+	rc = fg_sram_write(chip, chip->sp[FG_SRAM_ESR_TIGHT_FILTER].addr_word,
+			chip->sp[FG_SRAM_ESR_TIGHT_FILTER].addr_byte,
+			&esr_tight_lt_flt,
+			chip->sp[FG_SRAM_ESR_TIGHT_FILTER].len, FG_IMA_DEFAULT);
+	if (rc < 0) {
+		pr_err("Error in writing ESR LT tight filter, rc=%d\n", rc);
 		return rc;
+	}
 
-	if (esr_flt_sts == RELAX_TEMP)
-		alarm_start_relative(&chip->esr_filter_alarm,
-			ms_to_ktime(ESR_FILTER_ALARM_TIME_MS));
+	rc = fg_sram_write(chip, chip->sp[FG_SRAM_ESR_BROAD_FILTER].addr_word,
+			chip->sp[FG_SRAM_ESR_BROAD_FILTER].addr_byte,
+			&esr_broad_lt_flt,
+			chip->sp[FG_SRAM_ESR_BROAD_FILTER].len, FG_IMA_DEFAULT);
+	if (rc < 0) {
+		pr_err("Error in writing ESR LT broad filter, rc=%d\n", rc);
+		return rc;
+	}
 
+	chip->esr_flt_cold_temp_en = cold_temp;
+	fg_dbg(chip, FG_STATUS, "applied %s ESR filter values\n",
+		cold_temp ? "cold" : "normal");
 	return 0;
-}
-
-#define FG_ESR_FILTER_RESTART_MS	60000
-static void esr_filter_work(struct work_struct *work)
-{
-	struct fg_chip *chip = container_of(work,
-			struct fg_chip, esr_filter_work);
-	int rc, batt_temp;
-
-	rc = fg_get_battery_temp(chip, &batt_temp);
-	if (rc < 0) {
-		pr_err("Error in getting batt_temp\n");
-		alarm_start_relative(&chip->esr_filter_alarm,
-			ms_to_ktime(FG_ESR_FILTER_RESTART_MS));
-	}
-
-	rc = fg_esr_filter_config(chip, batt_temp, true);
-	if (rc < 0) {
-		pr_err("Error in configuring ESR filter rc:%d\n", rc);
-		alarm_start_relative(&chip->esr_filter_alarm,
-			ms_to_ktime(FG_ESR_FILTER_RESTART_MS));
-	}
-
-	chip->delta_temp_irq_count = 0;
-	pm_relax(chip->dev);
-}
-
-static enum alarmtimer_restart fg_esr_filter_alarm_cb(struct alarm *alarm,
-							ktime_t now)
-{
-	struct fg_chip *chip = container_of(alarm, struct fg_chip,
-					esr_filter_alarm);
-
-	fg_dbg(chip, FG_STATUS, "ESR filter alarm triggered %lld\n",
-		ktime_to_ms(now));
-	/*
-	 * We cannot vote for awake votable here as that takes a mutex lock
-	 * and this is executed in an atomic context.
-	 */
-	pm_stay_awake(chip->dev);
-	schedule_work(&chip->esr_filter_work);
-
-	return ALARMTIMER_NORESTART;
 }
 
 static int fg_esr_fcc_config(struct fg_chip *chip)
@@ -2728,7 +2451,7 @@ static void clear_cycle_counter(struct fg_chip *chip)
 	}
 	rc = fg_sram_write(chip, CYCLE_COUNT_WORD, CYCLE_COUNT_OFFSET,
 			(u8 *)&chip->cyc_ctr.count,
-			sizeof(chip->cyc_ctr.count) / (sizeof(u8 *)),
+			sizeof(chip->cyc_ctr.count) / sizeof(u8 *),
 			FG_IMA_DEFAULT);
 	if (rc < 0)
 		pr_err("failed to clear cycle counter rc=%d\n", rc);
@@ -2967,7 +2690,7 @@ static void status_change_work(struct work_struct *work)
 	}
 
 	fg_ttf_update(chip);
-	chip->prev_charge_status = chip->charge_status;
+
 out:
 	fg_dbg(chip, FG_POWER_SUPPLY, "charge_status:%d charge_type:%d charge_done:%d\n",
 		chip->charge_status, chip->charge_type, chip->charge_done);
@@ -3072,49 +2795,6 @@ static bool is_profile_load_required(struct fg_chip *chip)
 	return true;
 }
 
-static void fg_update_batt_profile(struct fg_chip *chip)
-{
-	int rc, offset;
-	u8 val;
-
-	rc = fg_sram_read(chip, PROFILE_INTEGRITY_WORD,
-			SW_CONFIG_OFFSET, &val, 1, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in reading SW_CONFIG_OFFSET, rc=%d\n", rc);
-		return;
-	}
-
-	/*
-	 * If the RCONN had not been updated, no need to update battery
-	 * profile. Else, update the battery profile so that the profile
-	 * modified by bootloader or HLOS matches with the profile read
-	 * from device tree.
-	 */
-
-	if (!(val & RCONN_CONFIG_BIT))
-		return;
-
-	rc = fg_sram_read(chip, ESR_RSLOW_CHG_WORD,
-			ESR_RSLOW_CHG_OFFSET, &val, 1, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in reading ESR_RSLOW_CHG_OFFSET, rc=%d\n", rc);
-		return;
-	}
-	offset = (ESR_RSLOW_CHG_WORD - PROFILE_LOAD_WORD) * 4
-			+ ESR_RSLOW_CHG_OFFSET;
-	chip->batt_profile[offset] = val;
-
-	rc = fg_sram_read(chip, ESR_RSLOW_DISCHG_WORD,
-			ESR_RSLOW_DISCHG_OFFSET, &val, 1, FG_IMA_DEFAULT);
-	if (rc < 0) {
-		pr_err("Error in reading ESR_RSLOW_DISCHG_OFFSET, rc=%d\n", rc);
-		return;
-	}
-	offset = (ESR_RSLOW_DISCHG_WORD - PROFILE_LOAD_WORD) * 4
-			+ ESR_RSLOW_DISCHG_OFFSET;
-	chip->batt_profile[offset] = val;
-}
-
 static void clear_battery_profile(struct fg_chip *chip)
 {
 	u8 val = 0;
@@ -3198,8 +2878,6 @@ static void profile_load_work(struct work_struct *work)
 	if (!chip->profile_available)
 		goto out;
 
-	fg_update_batt_profile(chip);
-
 	if (!is_profile_load_required(chip))
 		goto done;
 
@@ -3260,10 +2938,6 @@ done:
 			pr_err("Error in loading capacity learning data, rc:%d\n",
 				rc);
 	}
-
-	rc = fg_rconn_config(chip);
-	if (rc < 0)
-		pr_err("Error in configuring Rconn, rc=%d\n", rc);
 
 	batt_psy_initialized(chip);
 	fg_notify_charger(chip);
@@ -4092,21 +3766,20 @@ static int fg_force_esr_meas(struct fg_chip *chip)
 	int rc;
 	int esr_uohms;
 
-	mutex_lock(&chip->qnovo_esr_ctrl_lock);
 	/* force esr extraction enable */
 	rc = fg_sram_masked_write(chip, ESR_EXTRACTION_ENABLE_WORD,
 			ESR_EXTRACTION_ENABLE_OFFSET, BIT(0), BIT(0),
 			FG_IMA_DEFAULT);
 	if (rc < 0) {
 		pr_err("failed to enable esr extn rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
 
 	rc = fg_masked_write(chip, BATT_INFO_QNOVO_CFG(chip),
 			LD_REG_CTRL_BIT, 0);
 	if (rc < 0) {
 		pr_err("Error in configuring qnovo_cfg rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
 
 	rc = fg_masked_write(chip, BATT_INFO_TM_MISC1(chip),
@@ -4114,36 +3787,24 @@ static int fg_force_esr_meas(struct fg_chip *chip)
 			ESR_REQ_CTL_BIT | ESR_REQ_CTL_EN_BIT);
 	if (rc < 0) {
 		pr_err("Error in configuring force ESR rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
-
-	/*
-	 * Release and grab the lock again after 1.5 seconds so that prepare
-	 * callback can succeed if the request comes in between.
-	 */
-	mutex_unlock(&chip->qnovo_esr_ctrl_lock);
 
 	/* wait 1.5 seconds for hw to measure ESR */
 	msleep(1500);
-
-	mutex_lock(&chip->qnovo_esr_ctrl_lock);
 	rc = fg_masked_write(chip, BATT_INFO_TM_MISC1(chip),
 			ESR_REQ_CTL_BIT | ESR_REQ_CTL_EN_BIT,
 			0);
 	if (rc < 0) {
 		pr_err("Error in restoring force ESR rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
-
-	/* If qnovo is disabled, then leave ESR extraction enabled */
-	if (!chip->qnovo_enable)
-		goto done;
 
 	rc = fg_masked_write(chip, BATT_INFO_QNOVO_CFG(chip),
 			LD_REG_CTRL_BIT, LD_REG_CTRL_BIT);
 	if (rc < 0) {
 		pr_err("Error in restoring qnovo_cfg rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
 
 	/* force esr extraction disable */
@@ -4152,46 +3813,36 @@ static int fg_force_esr_meas(struct fg_chip *chip)
 			FG_IMA_DEFAULT);
 	if (rc < 0) {
 		pr_err("failed to disable esr extn rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
 
-done:
 	fg_get_battery_resistance(chip, &esr_uohms);
 	fg_dbg(chip, FG_STATUS, "ESR uohms = %d\n", esr_uohms);
-out:
-	mutex_unlock(&chip->qnovo_esr_ctrl_lock);
+
 	return rc;
 }
 
 static int fg_prepare_for_qnovo(struct fg_chip *chip, int qnovo_enable)
 {
-	int rc = 0;
+	int rc;
 
-	mutex_lock(&chip->qnovo_esr_ctrl_lock);
 	/* force esr extraction disable when qnovo enables */
 	rc = fg_sram_masked_write(chip, ESR_EXTRACTION_ENABLE_WORD,
 			ESR_EXTRACTION_ENABLE_OFFSET,
 			BIT(0), qnovo_enable ? 0 : BIT(0),
 			FG_IMA_DEFAULT);
-	if (rc < 0) {
+	if (rc < 0)
 		pr_err("Error in configuring esr extraction rc=%d\n", rc);
-		goto out;
-	}
 
 	rc = fg_masked_write(chip, BATT_INFO_QNOVO_CFG(chip),
 			LD_REG_CTRL_BIT,
 			qnovo_enable ? LD_REG_CTRL_BIT : 0);
 	if (rc < 0) {
 		pr_err("Error in configuring qnovo_cfg rc=%d\n", rc);
-		goto out;
+		return rc;
 	}
-
-	fg_dbg(chip, FG_STATUS, "%s for Qnovo\n",
-		qnovo_enable ? "Prepared" : "Unprepared");
-	chip->qnovo_enable = qnovo_enable;
-out:
-	mutex_unlock(&chip->qnovo_esr_ctrl_lock);
-	return rc;
+	fg_dbg(chip, FG_STATUS, "Prepared for Qnovo\n");
+	return 0;
 }
 
 static void ttf_work(struct work_struct *work)
@@ -4285,34 +3936,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 		else
 			pval->intval = fake_temp;
 		break;
-	case POWER_SUPPLY_PROP_COLD_TEMP:
-		rc = fg_get_jeita_threshold(chip, JEITA_COLD, &pval->intval);
-		if (rc < 0) {
-			pr_err("Error in reading jeita_cold, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_COOL_TEMP:
-		rc = fg_get_jeita_threshold(chip, JEITA_COOL, &pval->intval);
-		if (rc < 0) {
-			pr_err("Error in reading jeita_cool, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_WARM_TEMP:
-		rc = fg_get_jeita_threshold(chip, JEITA_WARM, &pval->intval);
-		if (rc < 0) {
-			pr_err("Error in reading jeita_warm, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_HOT_TEMP:
-		rc = fg_get_jeita_threshold(chip, JEITA_HOT, &pval->intval);
-		if (rc < 0) {
-			pr_err("Error in reading jeita_hot, rc=%d\n", rc);
-			return rc;
-		}
-		break;
 	case POWER_SUPPLY_PROP_RESISTANCE:
 		rc = fg_get_battery_resistance(chip, &pval->intval);
 		break;
@@ -4349,9 +3972,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
 		rc = fg_get_charge_counter(chip, &pval->intval);
 		break;
-	case POWER_SUPPLY_PROP_CHARGE_COUNTER_SHADOW:
-		rc = fg_get_charge_counter_shadow(chip, &pval->intval);
-		break;
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_AVG:
 		rc = fg_get_time_to_full(chip, &pval->intval);
 		break;
@@ -4381,9 +4001,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CC_STEP_SEL:
 		pval->intval = chip->ttf.cc_step.sel;
 		break;
-	case POWER_SUPPLY_PROP_FG_RESET_CLOCK:
-		pval->intval = 0;
-		break;
 	default:
 		pr_err("unsupported property %d\n", psp);
 		rc = -EINVAL;
@@ -4394,100 +4011,6 @@ static int fg_psy_get_property(struct power_supply *psy,
 		return -ENODATA;
 
 	return 0;
-}
-
-#define BCL_RESET_RETRY_COUNT 4
-static int fg_bcl_reset(struct fg_chip *chip)
-{
-	int i, ret, rc = 0;
-	u8 val, peek_mux;
-	bool success = false;
-
-	/* Read initial value of peek mux1 */
-	rc = fg_read(chip, BATT_INFO_PEEK_MUX1(chip), &peek_mux, 1);
-	if (rc < 0) {
-		pr_err("Error in writing peek mux1, rc=%d\n", rc);
-		return rc;
-	}
-
-	val = 0x83;
-	rc = fg_write(chip, BATT_INFO_PEEK_MUX1(chip), &val, 1);
-	if (rc < 0) {
-		pr_err("Error in writing peek mux1, rc=%d\n", rc);
-		return rc;
-	}
-
-	mutex_lock(&chip->sram_rw_lock);
-	for (i = 0; i < BCL_RESET_RETRY_COUNT; i++) {
-		rc = fg_dma_mem_req(chip, true);
-		if (rc < 0) {
-			pr_err("Error in locking memory, rc=%d\n", rc);
-			goto unlock;
-		}
-
-		rc = fg_read(chip, BATT_INFO_RDBACK(chip), &val, 1);
-		if (rc < 0) {
-			pr_err("Error in reading rdback, rc=%d\n", rc);
-			goto release_mem;
-		}
-
-		if (val & PEEK_MUX1_BIT) {
-			rc = fg_masked_write(chip, BATT_SOC_RST_CTRL0(chip),
-						BCL_RESET_BIT, BCL_RESET_BIT);
-			if (rc < 0) {
-				pr_err("Error in writing RST_CTRL0, rc=%d\n",
-						rc);
-				goto release_mem;
-			}
-
-			rc = fg_dma_mem_req(chip, false);
-			if (rc < 0)
-				pr_err("Error in unlocking memory, rc=%d\n",
-						rc);
-
-			/* Delay of 2ms */
-			usleep_range(2000, 3000);
-			ret = fg_masked_write(chip, BATT_SOC_RST_CTRL0(chip),
-						BCL_RESET_BIT, 0);
-			if (ret < 0)
-				pr_err("Error in writing RST_CTRL0, rc=%d\n",
-						rc);
-			if (!rc && !ret)
-				success = true;
-
-			goto unlock;
-		} else {
-			rc = fg_dma_mem_req(chip, false);
-			if (rc < 0) {
-				pr_err("Error in unlocking memory, rc=%d\n",
-						rc);
-				goto unlock;
-			}
-			success = false;
-			pr_err_ratelimited("PEEK_MUX1 not set retrying...\n");
-			msleep(1000);
-		}
-	}
-
-release_mem:
-	rc = fg_dma_mem_req(chip, false);
-	if (rc < 0)
-		pr_err("Error in unlocking memory, rc=%d\n", rc);
-
-unlock:
-	ret = fg_write(chip, BATT_INFO_PEEK_MUX1(chip), &peek_mux, 1);
-	if (ret < 0) {
-		pr_err("Error in writing peek mux1, rc=%d\n", rc);
-		mutex_unlock(&chip->sram_rw_lock);
-		return ret;
-	}
-
-	mutex_unlock(&chip->sram_rw_lock);
-
-	if (!success)
-		return -EAGAIN;
-	else
-		return rc;
 }
 
 static int fg_psy_set_property(struct power_supply *psy,
@@ -4536,55 +4059,6 @@ static int fg_psy_set_property(struct power_supply *psy,
 			return -EINVAL;
 		}
 		break;
-	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		if (chip->cl.active) {
-			pr_warn("Capacity learning active!\n");
-			return 0;
-		}
-		if (pval->intval <= 0 || pval->intval > chip->cl.nom_cap_uah) {
-			pr_err("charge_full is out of bounds\n");
-			return -EINVAL;
-		}
-		chip->cl.learned_cc_uah = pval->intval;
-		rc = fg_save_learned_cap_to_sram(chip);
-		if (rc < 0)
-			pr_err("Error in saving learned_cc_uah, rc=%d\n", rc);
-		break;
-	case POWER_SUPPLY_PROP_COLD_TEMP:
-		rc = fg_set_jeita_threshold(chip, JEITA_COLD, pval->intval);
-		if (rc < 0) {
-			pr_err("Error in writing jeita_cold, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_COOL_TEMP:
-		rc = fg_set_jeita_threshold(chip, JEITA_COOL, pval->intval);
-		if (rc < 0) {
-			pr_err("Error in writing jeita_cool, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_WARM_TEMP:
-		rc = fg_set_jeita_threshold(chip, JEITA_WARM, pval->intval);
-		if (rc < 0) {
-			pr_err("Error in writing jeita_warm, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_HOT_TEMP:
-		rc = fg_set_jeita_threshold(chip, JEITA_HOT, pval->intval);
-		if (rc < 0) {
-			pr_err("Error in writing jeita_hot, rc=%d\n", rc);
-			return rc;
-		}
-		break;
-	case POWER_SUPPLY_PROP_FG_RESET_CLOCK:
-		rc = fg_bcl_reset(chip);
-		if (rc < 0) {
-			pr_err("Error in resetting BCL clock, rc=%d\n", rc);
-			return rc;
-		}
-		break;
 	default:
 		break;
 	}
@@ -4600,11 +4074,6 @@ static int fg_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
 	case POWER_SUPPLY_PROP_CC_STEP:
 	case POWER_SUPPLY_PROP_CC_STEP_SEL:
-	case POWER_SUPPLY_PROP_CHARGE_FULL:
-	case POWER_SUPPLY_PROP_COLD_TEMP:
-	case POWER_SUPPLY_PROP_COOL_TEMP:
-	case POWER_SUPPLY_PROP_WARM_TEMP:
-	case POWER_SUPPLY_PROP_HOT_TEMP:
 		return 1;
 	default:
 		break;
@@ -4639,7 +4108,6 @@ static int fg_notifier_cb(struct notifier_block *nb,
 		return NOTIFY_OK;
 
 	if ((strcmp(psy->desc->name, "battery") == 0)
-		|| (strcmp(psy->desc->name, "parallel") == 0)
 		|| (strcmp(psy->desc->name, "usb") == 0)) {
 		/*
 		 * We cannot vote for awake votable here as that takes
@@ -4656,10 +4124,6 @@ static enum power_supply_property fg_psy_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_RAW,
 	POWER_SUPPLY_PROP_TEMP,
-	POWER_SUPPLY_PROP_COLD_TEMP,
-	POWER_SUPPLY_PROP_COOL_TEMP,
-	POWER_SUPPLY_PROP_WARM_TEMP,
-	POWER_SUPPLY_PROP_HOT_TEMP,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_VOLTAGE_OCV,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -4674,7 +4138,6 @@ static enum power_supply_property fg_psy_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
 	POWER_SUPPLY_PROP_CHARGE_COUNTER,
-	POWER_SUPPLY_PROP_CHARGE_COUNTER_SHADOW,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_AVG,
 	POWER_SUPPLY_PROP_TIME_TO_EMPTY_AVG,
 	POWER_SUPPLY_PROP_SOC_REPORTING_READY,
@@ -4682,7 +4145,6 @@ static enum power_supply_property fg_psy_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CC_STEP,
 	POWER_SUPPLY_PROP_CC_STEP_SEL,
-	POWER_SUPPLY_PROP_FG_RESET_CLOCK,
 };
 
 static const struct power_supply_desc fg_psy_desc = {
@@ -4850,29 +4312,29 @@ static int fg_hw_init(struct fg_chip *chip)
 		}
 	}
 
-	rc = fg_set_jeita_threshold(chip, JEITA_COLD,
-		chip->dt.jeita_thresholds[JEITA_COLD] * 10);
+	get_temp_setpoint(chip->dt.jeita_thresholds[JEITA_COLD], &val);
+	rc = fg_write(chip, BATT_INFO_JEITA_TOO_COLD(chip), &val, 1);
 	if (rc < 0) {
 		pr_err("Error in writing jeita_cold, rc=%d\n", rc);
 		return rc;
 	}
 
-	rc = fg_set_jeita_threshold(chip, JEITA_COOL,
-		chip->dt.jeita_thresholds[JEITA_COOL] * 10);
+	get_temp_setpoint(chip->dt.jeita_thresholds[JEITA_COOL], &val);
+	rc = fg_write(chip, BATT_INFO_JEITA_COLD(chip), &val, 1);
 	if (rc < 0) {
 		pr_err("Error in writing jeita_cool, rc=%d\n", rc);
 		return rc;
 	}
 
-	rc = fg_set_jeita_threshold(chip, JEITA_WARM,
-		chip->dt.jeita_thresholds[JEITA_WARM] * 10);
+	get_temp_setpoint(chip->dt.jeita_thresholds[JEITA_WARM], &val);
+	rc = fg_write(chip, BATT_INFO_JEITA_HOT(chip), &val, 1);
 	if (rc < 0) {
 		pr_err("Error in writing jeita_warm, rc=%d\n", rc);
 		return rc;
 	}
 
-	rc = fg_set_jeita_threshold(chip, JEITA_HOT,
-		chip->dt.jeita_thresholds[JEITA_HOT] * 10);
+	get_temp_setpoint(chip->dt.jeita_thresholds[JEITA_HOT], &val);
+	rc = fg_write(chip, BATT_INFO_JEITA_TOO_HOT(chip), &val, 1);
 	if (rc < 0) {
 		pr_err("Error in writing jeita_hot, rc=%d\n", rc);
 		return rc;
@@ -4920,6 +4382,12 @@ static int fg_hw_init(struct fg_chip *chip)
 			CHANGE_THOLD_MASK, val);
 	if (rc < 0) {
 		pr_err("Error in writing batt_temp_delta, rc=%d\n", rc);
+		return rc;
+	}
+
+	rc = fg_rconn_config(chip);
+	if (rc < 0) {
+		pr_err("Error in configuring Rconn, rc=%d\n", rc);
 		return rc;
 	}
 
@@ -5091,14 +4559,14 @@ static irqreturn_t fg_delta_batt_temp_irq_handler(int irq, void *data)
 	union power_supply_propval prop = {0, };
 	int rc, batt_temp;
 
+	fg_dbg(chip, FG_IRQ, "irq %d triggered\n", irq);
 	rc = fg_get_battery_temp(chip, &batt_temp);
 	if (rc < 0) {
 		pr_err("Error in getting batt_temp\n");
 		return IRQ_HANDLED;
 	}
-	fg_dbg(chip, FG_IRQ, "irq %d triggered bat_temp: %d\n", irq, batt_temp);
 
-	rc = fg_esr_filter_config(chip, batt_temp, false);
+	rc = fg_esr_filter_config(chip, batt_temp);
 	if (rc < 0)
 		pr_err("Error in configuring ESR filter rc:%d\n", rc);
 
@@ -5827,27 +5295,6 @@ static int fg_parse_dt(struct fg_chip *chip)
 	else
 		chip->dt.esr_broad_lt_flt_upct = temp;
 
-	rc = of_property_read_u32(node, "qcom,fg-esr-rt-filter-switch-temp",
-			&temp);
-	if (rc < 0)
-		chip->dt.esr_flt_rt_switch_temp = DEFAULT_ESR_FLT_RT_DECIDEGC;
-	else
-		chip->dt.esr_flt_rt_switch_temp = temp;
-
-	rc = of_property_read_u32(node, "qcom,fg-esr-tight-rt-filter-micro-pct",
-			&temp);
-	if (rc < 0)
-		chip->dt.esr_tight_rt_flt_upct = DEFAULT_ESR_TIGHT_RT_FLT_UPCT;
-	else
-		chip->dt.esr_tight_rt_flt_upct = temp;
-
-	rc = of_property_read_u32(node, "qcom,fg-esr-broad-rt-filter-micro-pct",
-			&temp);
-	if (rc < 0)
-		chip->dt.esr_broad_rt_flt_upct = DEFAULT_ESR_BROAD_RT_FLT_UPCT;
-	else
-		chip->dt.esr_broad_rt_flt_upct = temp;
-
 	rc = fg_parse_slope_limit_coefficients(chip);
 	if (rc < 0)
 		pr_err("Error in parsing slope limit coeffs, rc=%d\n", rc);
@@ -6143,7 +5590,6 @@ static void create_gaugeIC_status_proc_file(void)
 
 static void fg_cleanup(struct fg_chip *chip)
 {
-	alarm_try_to_cancel(&chip->esr_filter_alarm);
 	power_supply_unreg_notifier(&chip->nb);
 	debugfs_remove_recursive(chip->dfs_root);
 	if (chip->awake_votable)
@@ -6445,7 +5891,6 @@ static int fg_gen3_probe(struct platform_device *pdev)
 	chip->debug_mask = &fg_gen3_debug_mask;
 	chip->irqs = fg_irqs;
 	chip->charge_status = -EINVAL;
-	chip->prev_charge_status = -EINVAL;
 	chip->ki_coeff_full_soc = -EINVAL;
 	chip->online_status = -EINVAL;
 	chip->regmap = dev_get_regmap(chip->dev->parent, NULL);
@@ -6530,9 +5975,6 @@ static int fg_gen3_probe(struct platform_device *pdev)
 	INIT_WORK(&chip->cycle_count_work, cycle_count_work);
 	INIT_DELAYED_WORK(&chip->ttf_work, ttf_work);
 	INIT_DELAYED_WORK(&chip->sram_dump_work, sram_dump_work);
-	INIT_WORK(&chip->esr_filter_work, esr_filter_work);
-	alarm_init(&chip->esr_filter_alarm, ALARM_BOOTTIME,
-			fg_esr_filter_alarm_cb);
 
 	probe_init_asus_works();
 	rc = fg_memif_init(chip);
@@ -6605,7 +6047,7 @@ static int fg_gen3_probe(struct platform_device *pdev)
 	if (!rc) {
 		BAT_DBG("battery SOC:%d voltage: %duV temp: %d id: %dKOhms\n",
 			msoc, volt_uv, batt_temp, chip->batt_id_ohms / 1000);
-		rc = fg_esr_filter_config(chip, batt_temp, false);
+		rc = fg_esr_filter_config(chip, batt_temp);
 		if (rc < 0)
 			pr_err("Error in configuring ESR filter rc:%d\n", rc);
 	}
