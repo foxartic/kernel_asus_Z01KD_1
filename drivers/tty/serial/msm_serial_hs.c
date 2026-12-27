@@ -79,6 +79,8 @@
 #define UART_DMA_DESC_NR 8
 #define BUF_DUMP_SIZE 32
 
+static int sys_suspend_noirq_cnt;
+
 /* If the debug_mask gets set to FATAL_LEV,
  * a fatal error has happened and further IPC logging
  * is disabled so that this problem can be detected
@@ -3232,6 +3234,13 @@ static void msm_hs_pm_suspend(struct device *dev)
 		goto err_suspend;
 	mutex_lock(&msm_uport->mtx);
 
+	if (msm_uport->pm_state == MSM_HS_PM_SUSPENDED) {
+		MSM_HS_WARN("%s():Request to suspend when suspended",
+			__func__);
+		mutex_unlock(&msm_uport->mtx);
+		return;
+	}
+
 	client_count = atomic_read(&msm_uport->client_count);
 	msm_uport->pm_state = MSM_HS_PM_SUSPENDED;
 	msm_hs_resource_off(msm_uport);
@@ -3273,8 +3282,10 @@ static int msm_hs_pm_resume(struct device *dev)
 
 	mutex_lock(&msm_uport->mtx);
 	client_count = atomic_read(&msm_uport->client_count);
-	if (msm_uport->pm_state == MSM_HS_PM_ACTIVE)
+	if (msm_uport->pm_state == MSM_HS_PM_ACTIVE) {
+		sys_suspend_noirq_cnt = 0;
 		goto exit_pm_resume;
+	}
 	if (!atomic_read(&msm_uport->client_req_state))
 		disable_wakeup_interrupt(msm_uport);
 
@@ -3295,6 +3306,7 @@ static int msm_hs_pm_resume(struct device *dev)
 	}
 	obs_manage_irq(msm_uport, true);
 	msm_uport->pm_state = MSM_HS_PM_ACTIVE;
+	sys_suspend_noirq_cnt = 0;
 	msm_hs_resource_on(msm_uport);
 
 	LOG_USR_MSG(msm_uport->ipc_msm_hs_pwr_ctxt,

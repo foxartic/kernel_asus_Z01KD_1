@@ -38,6 +38,9 @@ struct task_struct;
 
 #include <asm/stack_pointer.h>
 #include <asm/types.h>
+#include <linux/mutex.h>
+#include <linux/completion.h>
+#include <linux/rtmutex.h>
 
 typedef unsigned long mm_segment_t;
 
@@ -57,6 +60,9 @@ struct thread_info {
 #ifndef CONFIG_THREAD_INFO_IN_TASK
 	int			cpu;		/* cpu */
 #endif
+	struct mutex *		pWaitingMutex;          //ASUS_BSP + [thomas]Add for slow log
+	struct completion *	pWaitingCompletion;     //ASUS_BSP + [thomas]Add for slow log
+	struct rt_mutex *		pWaitingRTMutex;        //ASUS_BSP + [thomas]Add for slow log
 };
 
 #ifdef CONFIG_THREAD_INFO_IN_TASK

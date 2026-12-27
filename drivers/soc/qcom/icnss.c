@@ -51,6 +51,12 @@
 
 #include "wlan_firmware_service_v01.h"
 
+/* ASUS_BSP+++ for wlan firmware log */
+static int do_wlan_fw_log = 0;
+module_param(do_wlan_fw_log, int, S_IWUSR | S_IRUGO);
+MODULE_PARM_DESC(do_wlan_fw_log, "Is the wlan fw log flag");
+/* ASUS_BSP--- for wlan firmware log */
+
 #ifdef CONFIG_ICNSS_DEBUG
 unsigned long qmi_timeout = 10000;
 module_param(qmi_timeout, ulong, 0600);
@@ -170,8 +176,11 @@ enum icnss_debug_quirks {
 	FW_REJUVENATE_ENABLE,
 };
 
+// Lineage: SSR_ONLY matches the boot cmdline value (icnss.quirks=416) so the
+// PDR/servreg livelock mitigation survives even without the cmdline.
 #define ICNSS_QUIRKS_DEFAULT		(BIT(VBATT_DISABLE) | \
-					 BIT(FW_REJUVENATE_ENABLE))
+					 BIT(FW_REJUVENATE_ENABLE) | \
+					 BIT(SSR_ONLY))
 
 unsigned long quirks = ICNSS_QUIRKS_DEFAULT;
 module_param(quirks, ulong, 0600);

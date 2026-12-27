@@ -50,6 +50,12 @@
 #define CREATE_TRACE_POINTS
 #include "trace/lowmemorykiller.h"
 
+static bool trigger_dumpsys_meminfo = false;
+static unsigned long trigger_dumpsys_meminfo_time;
+static struct work_struct __dumpmem_work;
+struct work_struct __dumpthread_work;
+static int dumppid;
+
 static uint32_t lowmem_debug_level = 1;
 static short lowmem_adj[6] = {
 	0,
@@ -278,6 +284,14 @@ static unsigned long lowmem_scan(struct shrinker *s, struct shrink_control *sc)
 			return 0;
 		}
 		oom_score_adj = p->signal->oom_score_adj;
+
+		//if a process is occupying too much memory, dumpsys and show the smaps.
+		if( ((get_mm_rss(p->mm) * (long)PAGE_SIZE / 1048576) > 1000) && !trigger_dumpsys_meminfo){
+			trigger_dumpsys_meminfo = true;
+			dumppid = p->pid;
+			printk("lowmemorykiller: %6d  %8ldkB %8d %s\n",p->pid, get_mm_rss(p->mm) * (long)(PAGE_SIZE / 1024),oom_score_adj, p->comm);
+		}
+
 		if (oom_score_adj < min_score_adj) {
 			task_unlock(p);
 			continue;
@@ -303,6 +317,10 @@ static unsigned long lowmem_scan(struct shrinker *s, struct shrink_control *sc)
 		long cache_size = other_file * (long)(PAGE_SIZE / 1024);
 		long cache_limit = minfree * (long)(PAGE_SIZE / 1024);
 		long free = other_free * (long)(PAGE_SIZE / 1024);
+
+		if (selected_oom_score_adj < 100 && !trigger_dumpsys_meminfo) {
+			trigger_dumpsys_meminfo = true;
+		}
 
 		task_lock(selected);
 		get_task_struct(selected);
@@ -331,6 +349,13 @@ static unsigned long lowmem_scan(struct shrinker *s, struct shrink_control *sc)
 		rem += selected_tasksize;
 	}
 
+	if(trigger_dumpsys_meminfo && time_after(jiffies, trigger_dumpsys_meminfo_time)) {
+		trigger_dumpsys_meminfo = false;
+		trigger_dumpsys_meminfo_time = jiffies + 60 * HZ;
+		printk("[Vincent] start to schedule __keysavelog_work\n");
+		schedule_work(&__dumpmem_work);
+	}
+
 	lowmem_print(4, "lowmem_scan %lu, %x, return %lu\n",
 		     sc->nr_to_scan, sc->gfp_mask, rem);
 	rcu_read_unlock();
@@ -347,6 +372,36 @@ static struct shrinker lowmem_shrinker = {
 	.count_objects = lowmem_count,
 	.seeks = DEFAULT_SEEKS * 16
 };
+
+void dumpmem_func(struct work_struct *work)
+{
+	int ret = -1;
+	char buffer[8];
+	char cmdpath[] = "/system/vendor/bin/recvkernelevt";
+	char *argv[8] = {cmdpath, "dumpmem",NULL};
+	char *envp[] = {"HOME=/", "PATH=/sbin:/system/bin:/system/sbin:/vendor/bin", NULL};
+	snprintf (buffer,7,"%d",dumppid);
+	argv[2] = buffer;
+	argv[3] = NULL;
+	printk("[Debug+++] dumpsys meminfo on userspace\n");
+	ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_EXEC);
+	printk("[Debug---] dumpsys meminfo on userspace, ret = %d\n", ret);
+
+	return;
+}
+
+void dumpthread_func(struct work_struct *work)
+{
+	int ret = -1;
+	char cmdpath[] = "/system/vendor/bin/recvkernelevt";
+	char *argv[8] = {cmdpath, "dumpbusythread",NULL};
+	char *envp[] = {"HOME=/", "PATH=/sbin:/system/bin:/system/sbin:/vendor/bin", NULL};
+	printk("[Debug+++] dumpthread  on userspace\n");
+	ret = call_usermodehelper(argv[0], argv, envp, UMH_WAIT_EXEC);
+	printk("[Debug---] dumpthread  on userspace, ret = %d\n", ret);
+
+	return;
+}
 
 static int __init lowmem_init(void)
 {

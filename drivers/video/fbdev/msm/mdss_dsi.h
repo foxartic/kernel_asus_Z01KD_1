@@ -510,6 +510,9 @@ struct mdss_dsi_ctrl_pdata {
 	struct dsi_panel_cmds esd_recover_cmds;
 #endif
 	struct dsi_panel_cmds status_cmds;
+	// ASUS BSP Display +++
+	struct dsi_panel_cmds cabc_on_cmds;
+
 	u32 *status_valid_params;
 	u32 *status_cmds_rlen;
 	u32 *status_value;

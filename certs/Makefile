@@ -17,16 +17,25 @@ AFLAGS_system_certificates.o := -I$(srctree)
 quiet_cmd_extract_certs  = EXTRACT_CERTS   $(patsubst "%",%,$(2))
       cmd_extract_certs  = scripts/extract-cert $(2) $@ || ( rm $@; exit 1)
 
-ifeq ($(CONFIG_SYSTEM_TRUSTED_KEYS),"verity.x509.pem")
+# The trusted key list may name more than one PEM file.  They are concatenated
+# before extraction so that every certificate in them ends up compiled into
+# the system keyring.
+quiet_cmd_extract_trusted_certs  = EXTRACT_CERTS   $(2)
+      cmd_extract_trusted_certs  = cat $(addprefix $(SYSTEM_TRUSTED_KEYS_SRCPREFIX),$(2)) > $(obj)/.trusted_keys.pem && \
+				    scripts/extract-cert $(obj)/.trusted_keys.pem $@ || ( rm -f $@; exit 1)
+
+# Certificates compiled into the system keyring: the CONFIG_SYSTEM_TRUSTED_KEYS
+# list plus the ASUS OEM module-signing certificate, which the stock vendor
+# modules (qca_cld3_wlan.ko) are signed with.
 SYSTEM_TRUSTED_KEYS_SRCPREFIX := $(srctree)/certs/
-endif
+SYSTEM_TRUSTED_KEYS_FILES := $(SYSTEM_TRUSTED_KEYS_FILENAME) asus_module_key.pem
 
 targets += x509_certificate_list
-$(obj)/x509_certificate_list: scripts/extract-cert $(SYSTEM_TRUSTED_KEYS_SRCPREFIX)$(SYSTEM_TRUSTED_KEYS_FILENAME) FORCE
-	$(call if_changed,extract_certs,$(SYSTEM_TRUSTED_KEYS_SRCPREFIX)$(CONFIG_SYSTEM_TRUSTED_KEYS))
+$(obj)/x509_certificate_list: scripts/extract-cert $(addprefix $(SYSTEM_TRUSTED_KEYS_SRCPREFIX),$(SYSTEM_TRUSTED_KEYS_FILES)) FORCE
+	$(call if_changed,extract_trusted_certs,$(SYSTEM_TRUSTED_KEYS_FILES))
 endif
 
-clean-files := x509_certificate_list .x509.list
+clean-files := x509_certificate_list .x509.list .trusted_keys.pem
 
 ifeq ($(CONFIG_MODULE_SIG),y)
 ###############################################################################

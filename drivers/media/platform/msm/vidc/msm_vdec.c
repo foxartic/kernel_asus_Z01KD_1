@@ -1483,6 +1483,7 @@ static int msm_vdec_queue_setup(struct vb2_queue *q,
 		if (*num_buffers < MIN_NUM_OUTPUT_BUFFERS ||
 				*num_buffers > MAX_NUM_OUTPUT_BUFFERS)
 			*num_buffers = MIN_NUM_OUTPUT_BUFFERS;
+
 		/*
 		 * Increase input buffer count to 6 as for some
 		 * vp9 clips which have superframes with more
