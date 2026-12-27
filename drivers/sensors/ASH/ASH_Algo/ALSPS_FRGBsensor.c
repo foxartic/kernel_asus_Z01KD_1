@@ -116,8 +116,8 @@ static 		DECLARE_DELAYED_WORK(light_polling_lux_work, light_polling_lux);
 static 		DECLARE_DELAYED_WORK(FRGB_polling_raw_work, FRGB_polling_raw);
 
 /*Disable touch for detecting near when phone call*/
-extern void ftxxxx_disable_touch(bool flag);
 __attribute__((weak)) int get_audiomode(void) { return 0; }
+__attribute__((weak)) void ftxxxx_disable_touch(bool flag) { }
 
 /*****************************************/
 /* ALS / PS / FRGB data structure */
