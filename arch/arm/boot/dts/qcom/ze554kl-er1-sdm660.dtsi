@@ -328,6 +328,12 @@
 		#size-cells = <2>;
 		ranges;
 
+		ramoops_mem: ramoops_region@b0000000 {
+			compatible = "removed-dma-pool";
+			no-map;
+			reg = <0x0 0xb0000000 0x0 0x00400000>;
+		};
+
 		wlan_msa_guard: wlan_msa_guard@85600000 {
 			compatible = "removed-dma-pool";
 			no-map;
@@ -2694,3 +2700,13 @@
 
 #include "ze554kl-er1-sdm660-mdss.dtsi"
 #include "ze554kl-er1-sdm660-mdss-pll.dtsi"
+
+&soc {
+	ramoops {
+		compatible = "ramoops";
+		status = "ok";
+		memory-region = <&ramoops_mem>;
+		console-size = <0x0 0x200000>;
+		pmsg-size    = <0x0 0x200000>;
+	};
+};
