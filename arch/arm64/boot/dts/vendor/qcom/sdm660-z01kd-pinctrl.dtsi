@@ -1,0 +1,194 @@
+/* Copyright (c) 2017, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+/*
+ * ASUS Z01KD (ZenFone 4, ZE554KL) board specific pin states.
+ *
+ * The 4.4 ASUS tree carried a full copy of sdm660-pinctrl.dtsi with these
+ * states added at the end. Only the board specific states are ported here;
+ * the SoC pins come from sdm660-pinctrl.dtsi in this tree.
+ *
+ * GPIO map taken from ze554kl-er1-sdm660-pinctrl.dtsi (4.4):
+ *   gpio43/44  volume down / volume up
+ *   gpio45     light + proximity interrupt (cm36656)
+ *   gpio59     charger USB switch (ADC_SW_EN)
+ *   gpio71     USB LID enable
+ *   gpio72     fingerprint interrupt
+ *   gpio75     hall (flip cover) sensor
+ */
+
+&tlmm {
+	/* ASUS_BSP +++ volume keys */
+	z01kd_gpio_key_active: z01kd_gpio_key_active {
+		mux {
+			pins = "gpio43", "gpio44";
+			function = "gpio";
+		};
+
+		config {
+			pins = "gpio43", "gpio44";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+	};
+	/* ASUS_BSP --- volume keys */
+
+	/* ASUS_BSP +++ fingerprint (goodix) */
+	tlmm_fp_int {
+		fp_int_active: fp_int_active {
+			mux {
+				pins = "gpio72";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio72";
+				drive-strength = <2>;
+				bias-disable; /* no pull */
+			};
+		};
+
+		fp_int_suspend: fp_int_suspend {
+			mux {
+				pins = "gpio72";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio72";
+				drive-strength = <2>;
+				bias-disable; /* no pull */
+			};
+		};
+	};
+	/* ASUS_BSP --- fingerprint */
+
+	/* ASUS_BSP +++ cm36656 light/proximity sensor */
+	cm36656_int_pin {
+		cm36656_default: cm36656_default {
+			mux {
+				pins = "gpio45";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio45";
+				bias-pull-up;
+				drive-strength = <6>;
+			};
+		};
+
+		cm36656_sleep: cm36656_sleep {
+			mux {
+				pins = "gpio45";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio45";
+				bias-pull-up;
+				drive-strength = <6>;
+			};
+		};
+	};
+	/* ASUS_BSP --- cm36656 */
+
+	/* ASUS_BSP +++ hall sensor */
+	hall_int_pin {
+		gpio_hall_active: gpio_hall_active {
+			mux {
+				pins = "gpio75";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio75";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+
+		gpio_hall_suspend: gpio_hall_suspend {
+			mux {
+				pins = "gpio75";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio75";
+				drive-strength = <2>;
+				bias-pull-up;
+			};
+		};
+	};
+	/* ASUS_BSP --- hall sensor */
+
+	/* ASUS BSP add for charger +++ */
+	charger_usb_switch {
+		usb_switch_active: usb_switch_active {
+			mux {
+				pins = "gpio59";
+				function = "NORTH";
+			};
+
+			config {
+				pins = "gpio59";
+				drive-strength = <2>; /* 2 mA */
+				bias-pull-down; /* pull down */
+			};
+		};
+
+		usb_switch_suspend: usb_switch_suspend {
+			mux {
+				pins = "gpio59";
+				function = "NORTH";
+			};
+
+			config {
+				pins = "gpio59";
+				drive-strength = <2>; /* 2 mA */
+				bias-pull-down; /* pull down */
+			};
+		};
+	};
+
+	charger_usb_LID_en {
+		LID_en_sleep: LID_en_sleep {
+			mux {
+				pins = "gpio71";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio71";
+				drive-strength = <2>;	/* 2 mA */
+				bias-disable;		/* NO PULL */
+				output-high;
+			};
+		};
+
+		LID_en_active: LID_en_active {
+			mux {
+				pins = "gpio71";
+				function = "gpio";
+			};
+
+			config {
+				pins = "gpio71";
+				drive-strength = <2>;	/* 2 mA */
+				bias-disable;		/* NO PULL */
+				output-high;
+			};
+		};
+	};
+	/* ASUS BSP add for charger --- */
+};

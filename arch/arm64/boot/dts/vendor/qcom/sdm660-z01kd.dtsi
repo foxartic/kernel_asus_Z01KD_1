@@ -1,0 +1,222 @@
+/* Copyright (c) 2017, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+/*
+ * ASUS Z01KD (ZenFone 4, ZE554KL) board differences on top of the CAF
+ * SDM660 QRD design.
+ *
+ * Ported from ze554kl-er1-sdm660-qrd.dtsi and ze554kl-er1-sdm660.dtsi of the
+ * 4.4 ASUS kernel. Only board deltas are carried here; the SoC, PMIC and QRD
+ * defaults come from sdm660.dtsi, sdm660-qrd.dtsi and the PMIC dtsi files of
+ * this tree. The 4.4 files were a 2017 snapshot of the CAF dtsi files, so
+ * copying them would have replaced newer 4.19 SoC data with old data.
+ */
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+#include "sdm660-z01kd-pinctrl.dtsi"
+#include "sdm660-internal-codec.dtsi"
+
+/* ASUS display panels (4.4: dsi-panel-*-1080p-video.dtsi) */
+#include "dsi-panel-titan-tm-1080p-video.dtsi"
+#include "dsi-panel-boe-td4300-1080p-video.dtsi"
+#include "dsi-panel-tm5p5-r63350-1080p-video.dtsi"
+
+&sdhc_1 {
+	/* ASUS_BPS Deeo: make sure vdd power always on */
+	qcom,vdd-always-on;
+};
+
+&sdhc_2 {
+	/* ASUS: SD card detect is active high on this board */
+	cd-gpios = <&tlmm 54 0x1>;
+};
+
+&soc {
+	/* ASUS_BSP +++ fingerprint sensor (goodix) */
+	goodixfp {
+		compatible = "asus,fingerprint";
+		asus-fp,sleep-gpio = <&tlmm 20 0x0>;
+		asus-fp,irq-gpio = <&tlmm 72 0x2008>;
+		asus-fp,vcc-enable-gpio = <&pm660l_gpios 5 0x0>;
+		asus-fp,ID1-gpio = <&tlmm 74 0x0>;
+
+		qcom,use-pinctrl;
+		pinctrl-names = "fp_default", "fp_sleep";
+		pinctrl-0 = <&fp_int_active>;
+		pinctrl-1 = <&fp_int_suspend>;
+	};
+	/* ASUS_BSP --- fingerprint sensor */
+
+	/* ASUS_BSP +++ hall (flip cover) sensor */
+	hall_sensor {
+		compatible = "qcom,hall";
+		pinctrl-names = "hall_gpio_high", "hall_gpio_low";
+		pinctrl-0 = <&gpio_hall_active>;
+		pinctrl-1 = <&gpio_hall_suspend>;
+		qcom,hall-gpio = <&tlmm 75 0x0>;
+	};
+	/* ASUS_BSP --- hall sensor */
+};
+
+/* ASUS_BSP: light + proximity sensor bus */
+&i2c_1 {
+	status = "okay";
+
+	/* RGB sensor */
+	qcom_cm3323e_i2c@10 {
+		compatible = "capella,cm3323e";
+		reg = <0x10>;
+		vinc-supply = <&pm660l_l6>;
+	};
+
+	/* light + proximity sensor */
+	cm36656_i2c@60 {
+		compatible = "qcom,cm36656";
+		reg = <0x60>;
+		pinctrl-names = "alsps_gpio_high", "alsps_gpio_low";
+		pinctrl-0 = <&cm36656_default>;
+		pinctrl-1 = <&cm36656_sleep>;
+		qcom,alsps-gpio = <&tlmm 45 0x0>;
+	};
+};
+
+/* ASUS_BSP: touch panel bus (focaltech FT8716 or synaptics Titan) */
+&i2c_4 {
+	status = "okay";
+
+	focaltech@38 {
+		compatible = "focaltech,fts";
+		reg = <0x38>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+		vcc_i2c-supply = <&pm660_l14>;
+		focaltech,name = "ft8716";
+		focaltech,reset-gpio = <&tlmm 66 0x0>;
+		focaltech,irq-gpio = <&tlmm 67 0x0>;
+		focaltech,display-coords = <0 0 1080 1920>;
+		focaltech,have-key;
+		focaltech,key-number = <3>;
+		focaltech,max-touch-number = <10>;
+		focaltech,keys = <158 102 139>;
+		focaltech,key-y-coord = <2000>;
+		focaltech,key-x-coord = <200 400 600>;
+	};
+
+	synaptics_dsx@20 {
+		compatible = "synaptics,dsx-i2c";
+		reg = <0x20>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <67 0x2008>;
+		vcc_i2c-supply = <&pm660_l14>;
+		synaptics,bus-reg-name = "vcc_i2c";
+		synaptics,irq-gpio = <&tlmm 67 0x2008>;
+		synaptics,irq-on-state = <0>;
+		synaptics,irq-flags = <0x2008>; /* IRQF_ONESHOT | IRQF_TRIGGER_LOW */
+		synaptics,power-delay-ms = <200>;
+		synaptics,reset-delay-ms = <200>;
+		synaptics,reset-on-state = <0>;
+		synaptics,reset-active-ms = <20>;
+		synaptics,ub-i2c-addr = <0x2c>;
+		synaptics,cap-button-codes = <158 139 139>;
+	};
+};
+
+/* ASUS_BSP: audio amplifier bus */
+&i2c_7 {
+	status = "okay";
+};
+
+&pm660l_gpios {
+	/* GPIO 5 for fingerprint power enable */
+	gpio@c400 {
+		reg = <0xc400 0x100>;
+		qcom,pin-num = <5>;
+		status = "ok";
+	};
+};
+
+&soc {
+	gpio_keys {
+		/* ASUS: keys are on TLMM 43/44, not on PM660L GPIO 7 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&z01kd_gpio_key_active>;
+
+		/delete-node/ vol_up;
+
+		vol_up {
+			label = "volume_up";
+			gpios = <&tlmm 44 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <KEY_VOLUMEUP>;
+			gpio-key,wakeup;
+			debounce-interval = <15>;
+		};
+
+		vol_down {
+			label = "volume_down";
+			gpios = <&tlmm 43 GPIO_ACTIVE_LOW>;
+			linux,input-type = <1>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpio-key,wakeup;
+			debounce-interval = <15>;
+		};
+	};
+};
+
+/* ASUS_BSP: battery data (Coslight 3150 mAh, 4.35 V) */
+&qrd_batterydata {
+	/delete-node/ qcom,batt-id-range-pct;
+
+	#include "fg-gen3-batterydata-coslight-3150mah_4p35v.dtsi"
+};
+
+&pm660_fg {
+	qcom,battery-data = <&qrd_batterydata>;
+	qcom,fg-jeita-thresholds = <0 10 50 60>;
+	qcom,battery-thermal-coefficients = [9d 50 ff];
+	/* ASUS BSP: LiJen battery tuning */
+	qcom,fg-cutoff-voltage = <3400>;
+	qcom,fg-empty-voltage = <2800>;
+	qcom,fg-cutoff-current = <100>;
+};
+
+&pm660_haptics {
+	/* ASUS: PM660 haptic vmax limit for this LRA motor */
+	qcom,vmax-mv = <2552>;
+};
+
+/* ASUS_BSP: charger +++ */
+&i2c_2 {
+	status = "okay";
+
+	us5587@38 {
+		compatible = "qcom,us5587";
+		reg = <0x38>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+};
+
+&pm660_charger {
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_switch_active &LID_en_active>;
+	pinctrl-1 = <&usb_switch_suspend &LID_en_sleep>;
+	ADC_SW_EN-gpios59 = <&tlmm 59 0x0>;
+	ADCPWREN_PMI_GP1-gpios34 = <&tlmm 34 0x0>;
+	USB_THERMAL_ALERT-gpios52 = <&tlmm 52 0x0>;
+	USB_LOW_IMPEDANCE-gpios77 = <&tlmm 77 0x0>;
+	USB_LID_EN-gpios71 = <&tlmm 71 0x0>;
+	USB_WATER_PROOF-gpios73 = <&tlmm 73 0x0>;
+};
+/* ASUS_BSP: charger --- */

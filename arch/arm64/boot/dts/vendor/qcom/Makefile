@@ -468,3 +468,6 @@ endif
 always		:= $(dtb-y)
 subdir-y	:= $(dts-dirs)
 clean-files    := *.dtb *.dtbo
+
+# ASUS ZenFone 4 (ZE554KL / Z01KD)
+dtb-$(CONFIG_MACH_ASUS_Z01KD) := sdm660-z01kd.dtb

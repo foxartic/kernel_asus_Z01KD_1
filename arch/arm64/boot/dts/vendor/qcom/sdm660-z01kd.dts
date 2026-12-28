@@ -1,0 +1,66 @@
+/* Copyright (c) 2017, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+/*
+ * ASUS ZenFone 4 (ZE554KL, board Z01KD), SDM660 + PM660/PM660L.
+ *
+ * Ported from ze554kl-er1-sdm660-qrd.dts of the 4.4 ASUS kernel. The
+ * board-id triple and the pmic-id list are unchanged so the bootloader keeps
+ * selecting this DTB from the appended DTB blob (Image.gz-dtb).
+ */
+
+/dts-v1/;
+
+#include "sdm660.dtsi"
+#include "sdm660-qrd.dtsi"
+#include "sdm660-z01kd.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. ZE554KL SDM 660 PM660 + PM660L QRD";
+	compatible = "qcom,sdm660-qrd", "qcom,sdm660", "qcom,qrd", "asus,z01kd";
+	qcom,board-id = <20 0>, <21 0>, <22 0>;
+	qcom,pmic-id = <0x0001001b 0x0101011a 0x0 0x0>,
+			<0x0001001b 0x0201011a 0x0 0x0>;
+};
+
+&mdss_mdp {
+	qcom,mdss-pref-prim-intf = "dsi";
+};
+
+&mdss_dsi {
+	hw-config = "single_dsi";
+};
+
+&mdss_dsi0 {
+	/*
+	 * The 4.4 board file assigned qcom,dsi-pref-prim-pan three times
+	 * (titan, boe, tm5p5); the last one is the effective value. Keep only
+	 * the effective panel to avoid a duplicate property.
+	 */
+	qcom,dsi-pref-prim-pan = <&dsi_tm5p5_r63350_1080p_video>;
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&mdss_dsi_active>;
+	pinctrl-1 = <&mdss_dsi_suspend>;
+	qcom,platform-reset-gpio = <&tlmm 53 0>;
+};
+
+&dsi_titan_tm_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};
+
+&dsi_boe_td4300_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};
+
+&dsi_tm5p5_r63350_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};
