@@ -1868,6 +1868,13 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 			__func__, data->client.app_id,
 			(char *)data->client.app_name, lstnr);
 
+		/*
+		 * Release listener_access_lock while sleeping: the woken listener
+		 * thread needs it in qseecom_receive_req() to clear rcv_req_flag,
+		 * and in QSEECOM_IOCTL_SEND_RESP_REQ to signal the response.
+		 */
+		mutex_unlock(&listener_access_lock);
+
 		deadline = jiffies + msecs_to_jiffies(QSEECOM_LSTNR_RESP_TIMEOUT_MS);
 		do {
 			long left;
@@ -1897,6 +1904,8 @@ static int __qseecom_process_incomplete_cmd(struct qseecom_dev_handle *data,
 				interrupted = true;
 		} while (!answered && !data->abort && !interrupted &&
 			 time_after(deadline, jiffies));
+
+		mutex_lock(&listener_access_lock);
 
 		/* restore signal mask */
 		sigprocmask(SIG_SETMASK, &old_sigset, NULL);

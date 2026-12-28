@@ -730,7 +730,7 @@ static int android_verity_ctr(struct dm_target *ti, unsigned argc, char **argv)
 		return -EINVAL;
 	}
 
-	if (is_eng())
+	if (is_eng() || is_unlocked())
 		return create_linear_device(ti, dev, target_device);
 
 	strreplace(key_id, '#', ' ');
