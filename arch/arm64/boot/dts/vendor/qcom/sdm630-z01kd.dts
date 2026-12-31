@@ -1,0 +1,64 @@
+/* Copyright (c) 2017, The Linux Foundation. All rights reserved.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License version 2 and
+ * only version 2 as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ */
+
+/*
+ * ASUS ZenFone 4 (ZE554KL, board Z01KD), SDM630 + PM660/PM660L.
+ *
+ * The ZE554KL exists in SDM660 and SDM630 variants. This DTS is the SDM630
+ * variant (msm-id 318, board-id 30/31/32), copied from the 4.4
+ * ze554kl-er1-sdm630-cdp.dts IDs. The bootloader matches the appended DTB
+ * by qcom,msm-id + qcom,board-id + qcom,pmic-id, so the IDs must match the
+ * real SoC variant.
+ */
+
+/dts-v1/;
+
+#include "sdm630.dtsi"
+#include "sdm660-qrd.dtsi"
+#include "sdm660-z01kd.dtsi"
+
+/ {
+	model = "Qualcomm Technologies, Inc. ZE554KL SDM 630 PM660 + PM660L CDP";
+	compatible = "qcom,sdm630-cdp", "qcom,sdm630", "qcom,cdp", "asus,z01kd";
+	qcom,msm-id = <318 0x0>;
+	qcom,board-id = <30 0>, <31 0>, <32 0>;
+	qcom,pmic-id = <0x0001001b 0x0101011a 0x0 0x0>,
+			<0x0001001b 0x0201011a 0x0 0x0>;
+};
+
+&mdss_mdp {
+	qcom,mdss-pref-prim-intf = "dsi";
+};
+
+&mdss_dsi {
+	hw-config = "single_dsi";
+};
+
+&mdss_dsi0 {
+	qcom,dsi-pref-prim-pan = <&dsi_tm5p5_r63350_1080p_video>;
+	pinctrl-names = "mdss_default", "mdss_sleep";
+	pinctrl-0 = <&mdss_dsi_active>;
+	pinctrl-1 = <&mdss_dsi_suspend>;
+	qcom,platform-reset-gpio = <&tlmm 53 0>;
+};
+
+&dsi_titan_tm_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};
+
+&dsi_boe_td4300_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};
+
+&dsi_tm5p5_r63350_1080p_video {
+	qcom,panel-supply-entries = <&dsi_panel_pwr_supply>;
+};

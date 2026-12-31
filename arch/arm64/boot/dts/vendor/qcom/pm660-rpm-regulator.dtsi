@@ -306,13 +306,16 @@
 		qcom,regulator-type = <0>;
 		qcom,regulator-hw-type = "pmic4-ldo";
 		qcom,hpm-min-load = <10000>;
-		status = "disabled";
+		status = "okay";
 
 		regulator-l14 {
 			compatible = "qcom,rpm-smd-regulator";
 			regulator-name = "pm660_l14";
 			qcom,set = <3>;
-			status = "disabled";
+			regulator-min-microvolt = <1710000>;
+			regulator-max-microvolt = <1900000>;
+			regulator-always-on;
+			status = "okay";
 		};
 	};
 

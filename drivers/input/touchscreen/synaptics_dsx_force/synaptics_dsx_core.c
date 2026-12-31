@@ -2026,7 +2026,7 @@ static void synaptics_rmi4_tddi_reset_work(struct work_struct *work)
 	rmi4_data->irq_enabled = false;
 	disable_irq_nosync(rmi4_data->irq);
 
-	mdss_fb_prim_panel_recover();
+	/* mdss_fb_prim_panel_recover(); removed for non-Mi board */
 
 	enable_irq(rmi4_data->irq);
 	rmi4_data->irq_enabled = true;
@@ -4119,12 +4119,25 @@ static int synaptics_rmi4_set_input_dev(struct synaptics_rmi4_data *rmi4_data)
 		goto err_input_device;
 	}
 
-	retval = synaptics_rmi4_query_device(rmi4_data);
-	if (retval < 0) {
-		dev_err(rmi4_data->pdev->dev.parent,
-				"%s: Failed to query device\n",
-				__func__);
-		goto err_query_device;
+	{
+		int retry;
+
+		for (retry = 0; retry < 5; retry++) {
+			retval = synaptics_rmi4_query_device(rmi4_data);
+			if (retval == 0)
+				break;
+			dev_warn(rmi4_data->pdev->dev.parent,
+					"%s: query failed (%d), retry %d/5\n",
+					__func__, retval, retry + 1);
+			msleep(200);
+		}
+		if (retval < 0) {
+			dev_err(rmi4_data->pdev->dev.parent,
+					"%s: touch IC not ready, defer probe\n",
+					__func__);
+			retval = -EPROBE_DEFER;
+			goto err_query_device;
+		}
 	}
 
 	rmi4_data->input_dev->name = PLATFORM_DRIVER_NAME;
@@ -5105,10 +5118,10 @@ static int synaptics_rmi4_probe(struct platform_device *pdev)
 			goto err_pinctrl_init;
 		}
 	} else {
-		dev_err(&pdev->dev,
-				"%s: Failed to init pinctrl\n",
+		dev_warn(&pdev->dev,
+				"%s: no pinctrl, continue\n",
 				__func__);
-		goto err_pinctrl_init;
+		rmi4_data->ts_pinctrl = NULL;
 	}
 
 	retval = synaptics_rmi4_set_gpio(rmi4_data);
@@ -5762,7 +5775,7 @@ static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 		return 0;
 
 	/* Receive notifications from primary panel only */
-	if (evdata && evdata->data && rmi4_data && mdss_panel_is_prim(evdata->info)) {
+	if (evdata && evdata->data && rmi4_data) {
 		if (event == FB_EVENT_BLANK) {
 			transition = evdata->data;
 			if ((*transition == FB_BLANK_POWERDOWN) || (*transition == FB_BLANK_NORMAL)) {
@@ -5774,10 +5787,7 @@ static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 				synaptics_rmi4_resume(&rmi4_data->pdev->dev);
 				rmi4_data->fb_ready = true;
 				if (rmi4_data->wakeup_en) {
-					mdss_panel_reset_skip_enable(false);
 					mdss_regulator_ctrl(rmi4_data, DISP_REG_ALL, false);
-					mdss_dsi_ulps_suspend_enable(false);
-					mdss_dsi_ulps_enable(false);
 					rmi4_data->wakeup_en = false;
 				}
 
@@ -5795,10 +5805,7 @@ static int synaptics_rmi4_fb_notifier_cb(struct notifier_block *self,
 				if (rmi4_data->enable_wakeup_gesture) {
 					rmi4_data->wakeup_en = true;
 					mdss_regulator_ctrl(rmi4_data, DISP_REG_ALL, true);
-					mdss_panel_reset_skip_enable(true);
 					pr_debug("Enable suspend ulps\n");
-					mdss_dsi_ulps_enable(true);
-					mdss_dsi_ulps_suspend_enable(true);
 				}
 			} else if ((*transition == FB_BLANK_UNBLANK) || (*transition == FB_BLANK_NORMAL)) {
 				if (bdata->reset_gpio >= 0 && rmi4_data->suspend) {
@@ -5825,17 +5832,12 @@ static int synaptics_rmi4_fb_notifier_cb_tddi(struct notifier_block *self,
 			container_of(self, struct synaptics_rmi4_data,
 			fb_notifier);
 
-	if (mdss_prim_panel_is_dead()) {
-		dev_err(rmi4_data->pdev->dev.parent, "%s: panel is dead\n", __func__);
-		return 0;
-	}
 	/* Receive notifications from primary panel only */
-	if (evdata && evdata->data && rmi4_data && mdss_panel_is_prim(evdata->info)) {
+	if (evdata && evdata->data && rmi4_data) {
 		if (event == FB_EVENT_BLANK) {
 			transition = evdata->data;
 			if ((*transition == FB_BLANK_UNBLANK) || (*transition == FB_BLANK_NORMAL)) {
 				if (rmi4_data->wakeup_en) {
-					mdss_panel_reset_skip_enable(false);
 					mdss_regulator_ctrl(rmi4_data, DISP_REG_ALL, false);
 					rmi4_data->wakeup_en = false;
 				} else {
@@ -5869,7 +5871,6 @@ static int synaptics_rmi4_fb_notifier_cb_tddi(struct notifier_block *self,
 
 				if (rmi4_data->enable_wakeup_gesture) {
 					rmi4_data->wakeup_en = true;
-					mdss_panel_reset_skip_enable(true);
 					mdss_regulator_ctrl(rmi4_data, DISP_REG_ALL, true);
 				}
 

@@ -33,6 +33,9 @@
 #include "dsi-panel-tm5p5-r63350-1080p-video.dtsi"
 
 &sdhc_1 {
+	/* bring-up: disable CQE path, use plain sdhci-msm-v5 like 4.4 */
+	compatible = "qcom,sdhci-msm-v5";
+	status = "okay";
 	/* ASUS_BPS Deeo: make sure vdd power always on */
 	qcom,vdd-always-on;
 };
@@ -94,9 +97,10 @@
 /* ASUS_BSP: touch panel bus (focaltech FT8716 or synaptics Titan) */
 &i2c_4 {
 	status = "okay";
+	qcom,i2c-touch-active = "focaltech,fts_ts";
 
 	focaltech@38 {
-		compatible = "focaltech,fts";
+		compatible = "focaltech,fts_ts";
 		reg = <0x38>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <67 0x2008>;
@@ -109,18 +113,19 @@
 		focaltech,key-number = <3>;
 		focaltech,max-touch-number = <10>;
 		focaltech,keys = <158 102 139>;
-		focaltech,key-y-coord = <2000>;
-		focaltech,key-x-coord = <200 400 600>;
+		focaltech,key-y-coords = <2000 2000 2000>;
+		focaltech,key-x-coords = <200 400 600>;
 	};
 
 	synaptics_dsx@20 {
-		compatible = "synaptics,dsx-i2c";
+		compatible = "synaptics,dsx-i2c-force";
 		reg = <0x20>;
 		interrupt-parent = <&tlmm>;
 		interrupts = <67 0x2008>;
 		vcc_i2c-supply = <&pm660_l14>;
 		synaptics,bus-reg-name = "vcc_i2c";
-		synaptics,irq-gpio = <&tlmm 67 0x2008>;
+	synaptics,reset-gpio = <&tlmm 66 0x0>;
+			synaptics,irq-gpio = <&tlmm 67 0x2008>;
 		synaptics,irq-on-state = <0>;
 		synaptics,irq-flags = <0x2008>; /* IRQF_ONESHOT | IRQF_TRIGGER_LOW */
 		synaptics,power-delay-ms = <200>;
@@ -220,3 +225,34 @@
 	USB_WATER_PROOF-gpios73 = <&tlmm 73 0x0>;
 };
 /* ASUS_BSP: charger --- */
+
+/*
+ * First-stage mount: Android init builds the fstab from DT when this node
+ * exists.  Point /system at the real first-stage block path
+ * (/dev/block/bootdevice/... is only created later by init.target.rc).
+ */
+&firmware {
+	android {
+		fstab {
+			system {
+				compatible = "android,system";
+				dev = "/dev/block/platform/soc/c0c4000.sdhci/by-name/system";
+				type = "ext4";
+				mnt_flags = "ro,barrier=1,inode_readahead_blks=8";
+				fsmgr_flags = "wait";
+			};
+		};
+	};
+};
+
+/* Reserve memory for pstore/ramoops so kernel panic logs survive reboot. */
+/ {
+	reserved-memory {
+		ramoops_mem: ramoops_region@a0000000 {
+			compatible = "removed-dma-pool", "ramoops";
+			no-map;
+			reg = <0x0 0xa0000000 0x0 0x400000>;
+			console-size = <0x200000>;
+		};
+	};
+};

@@ -38,6 +38,9 @@
 #include <linux/pm_runtime.h>
 #include <linux/idr.h>
 #include <linux/debugfs.h>
+#include <linux/workqueue.h>
+#include <linux/namei.h>
+#include <linux/fcntl.h>
 
 #include <linux/mmc/ioctl.h>
 #include <linux/mmc/card.h>
@@ -796,6 +799,26 @@ cmd_err:
 	}
 	kfree(idata);
 	return ioc_err ? ioc_err : err;
+}
+
+static int mmc_blk_ioctl_rpmb_cmd(struct mmc_blk_data *md,
+				  struct mmc_ioc_rpmb __user *ic_ptr,
+				  struct mmc_rpmb_data *rpmb)
+{
+	int i, err = 0;
+
+	for (i = 0; i < MMC_IOC_MAX_RPMB_CMD; i++) {
+		struct mmc_ioc_cmd cmd;
+
+		if (copy_from_user(&cmd, &ic_ptr->cmds[i], sizeof(cmd)))
+			return -EFAULT;
+		if (!cmd.opcode)
+			break;
+		err = mmc_blk_ioctl_cmd(md, &ic_ptr->cmds[i], rpmb);
+		if (err)
+			break;
+	}
+	return err;
 }
 
 static int mmc_blk_check_blkdev(struct block_device *bdev)
@@ -2574,6 +2597,11 @@ static long mmc_rpmb_ioctl(struct file *filp, unsigned int cmd,
 					(struct mmc_ioc_multi_cmd __user *)arg,
 					rpmb);
 		break;
+	case MMC_IOC_RPMB_CMD:
+		ret = mmc_blk_ioctl_rpmb_cmd(rpmb->md,
+					(struct mmc_ioc_rpmb __user *)arg,
+					rpmb);
+		break;
 	default:
 		ret = -EINVAL;
 		break;
@@ -2632,6 +2660,45 @@ static void mmc_blk_rpmb_device_release(struct device *dev)
 	kfree(rpmb);
 }
 
+static char mmc_rpmb_link_name[DISK_NAME_LEN];
+static int mmc_rpmb_link_retries;
+
+static void mmc_rpmb_link_work_fn(struct work_struct *work)
+{
+	struct path path;
+	struct dentry *dentry;
+	char nodepath[64], linkpath[64], target[64];
+	int err;
+
+	if (!mmc_rpmb_link_name[0])
+		return;
+
+	snprintf(nodepath, sizeof(nodepath), "/dev/%s", mmc_rpmb_link_name);
+	if (kern_path(nodepath, LOOKUP_FOLLOW, &path)) {
+		if (mmc_rpmb_link_retries++ < 1200)
+			schedule_delayed_work(to_delayed_work(work),
+					      msecs_to_jiffies(100));
+		return;
+	}
+	path_put(&path);
+
+	snprintf(linkpath, sizeof(linkpath), "/dev/block/%s",
+		 mmc_rpmb_link_name);
+	snprintf(target, sizeof(target), "../%s", mmc_rpmb_link_name);
+	dentry = kern_path_create(AT_FDCWD, linkpath, &path, 0);
+	if (!IS_ERR(dentry)) {
+		err = vfs_symlink(d_inode(path.dentry), dentry, target);
+		done_path_create(&path, dentry);
+		pr_info("mmc: created %s -> %s (err=%d)\n",
+			linkpath, target, err);
+	} else if (PTR_ERR(dentry) != -EEXIST) {
+		pr_info("mmc: failed to create %s (%ld)\n",
+			linkpath, PTR_ERR(dentry));
+	}
+}
+
+static DECLARE_DELAYED_WORK(mmc_rpmb_link_work, mmc_rpmb_link_work_fn);
+
 static int mmc_blk_alloc_rpmb_part(struct mmc_card *card,
 				   struct mmc_blk_data *md,
 				   unsigned int part_index,
@@ -2685,6 +2752,10 @@ static int mmc_blk_alloc_rpmb_part(struct mmc_card *card,
 		rpmb_name, mmc_card_id(card),
 		mmc_card_name(card), EXT_CSD_PART_CONFIG_ACC_RPMB, cap_str,
 		MAJOR(mmc_rpmb_devt), rpmb->id);
+
+	strscpy(mmc_rpmb_link_name, rpmb_name, sizeof(mmc_rpmb_link_name));
+	mmc_rpmb_link_retries = 0;
+	schedule_delayed_work(&mmc_rpmb_link_work, msecs_to_jiffies(200));
 
 	return 0;
 

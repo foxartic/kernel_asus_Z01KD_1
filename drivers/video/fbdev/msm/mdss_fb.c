@@ -1386,7 +1386,7 @@ static int mdss_fb_probe(struct platform_device *pdev)
 	mfd->mdp_fb_page_protection = MDP_FB_PAGE_PROTECTION_WRITECOMBINE;
 
 	if (!lcd_backlight_registered) {
-		backlight_led.brightness = mfd->panel_info->brightness_max;
+		backlight_led.brightness = mfd->panel_info->brightness_max / 32;
 		backlight_led.max_brightness = mfd->panel_info->brightness_max;
 	}
 
@@ -2114,7 +2114,7 @@ static int mdss_fb_blank_unblank(struct msm_fb_data_type *mfd)
 		struct mdss_panel_info *panel_info = mfd->panel_info;
 		struct fb_var_screeninfo *var = &mfd->fbi->var;
 
-		ret = mfd->mdp.on_fnc(mfd);
+	ret = mfd->mdp.on_fnc(mfd);
 		if (ret) {
 			mdss_fb_stop_disp_thread(mfd);
 			goto error;
@@ -4313,11 +4313,11 @@ int mdss_fb_dcm(struct msm_fb_data_type *mfd, int req_state)
 		if (mfd->dcm_state == DCM_UNINIT &&
 			mdss_fb_is_power_off(mfd) && mfd->mdp.on_fnc) {
 			if (mfd->disp_thread == NULL) {
-				ret = mdss_fb_start_disp_thread(mfd);
+		ret = mdss_fb_start_disp_thread(mfd);
 				if (ret < 0)
 					return ret;
 			}
-			ret = mfd->mdp.on_fnc(mfd);
+	ret = mfd->mdp.on_fnc(mfd);
 			if (ret == 0) {
 				mfd->panel_power_state = MDSS_PANEL_POWER_ON;
 				mfd->dcm_state = DCM_UNBLANK;

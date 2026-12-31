@@ -317,16 +317,6 @@ clk_err:
 	return rc;
 }
 
-static void mdss_pll_free_bootmem(u32 mem_addr, u32 size)
-{
-	unsigned long pfn_start, pfn_end, pfn_idx;
-
-	pfn_start = mem_addr >> PAGE_SHIFT;
-	pfn_end = (mem_addr + size) >> PAGE_SHIFT;
-	for (pfn_idx = pfn_start; pfn_idx < pfn_end; pfn_idx++)
-		free_reserved_page(pfn_to_page(pfn_idx));
-}
-
 static int mdss_pll_util_parse_dt_dfps_sub(struct platform_device *pdev,
 					struct mdss_pll_resources *pll_res)
 {
@@ -385,9 +375,11 @@ ioremap_err:
 	if (area)
 		vfree(area->addr);
 dfps_mem_err:
-	/* free the dfps memory here */
-	memblock_free(offsets[0], offsets[1]);
-	mdss_pll_free_bootmem(offsets[0], offsets[1]);
+	/*
+	 * Do not free the dfps memory here. On this platform the dfps page is
+	 * part of the continuous splash region, and the display driver frees
+	 * that region later. Freeing the page here would free it twice.
+	 */
 pnode_err:
 	if (pnode)
 		of_node_put(pnode);

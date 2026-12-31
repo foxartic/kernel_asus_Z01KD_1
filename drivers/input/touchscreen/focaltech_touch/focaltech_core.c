@@ -1433,9 +1433,7 @@ static int fts_ts_probe_entry(struct fts_ts_data *ts_data)
 	}
 #endif
 
-#if (!FTS_CHIP_IDC)
 	fts_reset_proc(200);
-#endif
 
 	ret = fts_get_ic_information(ts_data);
 	if (ret) {
@@ -1693,6 +1691,7 @@ static int fts_ts_resume(struct device *dev)
 *****************************************************************************/
 static int fts_ts_check_dt(struct device_node *np)
 {
+#if defined(CONFIG_DRM)
 	int i;
 	int count;
 	struct device_node *node;
@@ -1713,6 +1712,9 @@ static int fts_ts_check_dt(struct device_node *np)
 	}
 
 	return -ENODEV;
+#else
+	return 0;
+#endif
 }
 
 static int fts_ts_check_default_tp(struct device_node *dt, const char *prop)

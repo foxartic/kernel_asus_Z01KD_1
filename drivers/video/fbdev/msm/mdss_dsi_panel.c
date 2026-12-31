@@ -51,6 +51,12 @@ bool ESD_TE_status = false;
 DEFINE_LED_TRIGGER(bl_led_trigger);
 #endif
 
+#ifdef CONFIG_BACKLIGHT_QCOM_SPMI_WLED
+static int g_bl_threshold = 44;
+static bool bl_wled_enable;
+#define WLED_MAX_LEVEL_ENABLE 4095
+#endif
+
 #ifdef CONFIG_MACH_MI
 #define PANEL_DIMMING_ON_CMD 0xF00
 #define DISPLAY_OFF_MODE 0x60000
@@ -331,6 +337,12 @@ static struct dsi_cmd_desc backlight_cmd = {
 	{DTYPE_DCS_WRITE1, 1, 0, 0, 1, sizeof(led_pwm1)},
 	led_pwm1
 };
+/* ASUS BSP: Titan/TM panel uses 10-bit DCS brightness (0x51 with 2 data bytes) */
+static char led_pwm2[3] = {0x51, 0x00, 0x00};
+static struct dsi_cmd_desc tbyte_backlight_cmd = {
+	{DTYPE_DCS_LWRITE, 1, 0, 0, 1, sizeof(led_pwm2)},
+	led_pwm2
+};
 
 static void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 {
@@ -345,10 +357,15 @@ static void mdss_dsi_panel_bklt_dcs(struct mdss_dsi_ctrl_pdata *ctrl, int level)
 
 	pr_debug("%s: level=%d\n", __func__, level);
 
-	led_pwm1[1] = (unsigned char)level;
-
 	memset(&cmdreq, 0, sizeof(cmdreq));
-	cmdreq.cmds = &backlight_cmd;
+	if (pinfo->bl_max > 255) {
+		led_pwm2[1] = (unsigned char)((level >> 2) & 0xFF);
+		led_pwm2[2] = (unsigned char)(level & 0x03);
+		cmdreq.cmds = &tbyte_backlight_cmd;
+	} else {
+		led_pwm1[1] = (unsigned char)level;
+		cmdreq.cmds = &backlight_cmd;
+	}
 	cmdreq.cmds_cnt = 1;
 	cmdreq.flags = CMD_REQ_COMMIT | CMD_CLK_CTRL;
 	cmdreq.rlen = 0;
@@ -1127,6 +1144,23 @@ static void mdss_dsi_panel_bl_ctrl(struct mdss_panel_data *pdata,
 		mdss_dsi_panel_bklt_pwm(ctrl_pdata, bl_level);
 		break;
 	case BL_DCS_CMD:
+#ifdef CONFIG_BACKLIGHT_QCOM_SPMI_WLED
+		if (ctrl_pdata->raw_bd) {
+			if (bl_level == 0) {
+				backlight_device_set_brightness(ctrl_pdata->raw_bd, 0);
+				bl_wled_enable = false;
+			} else if (bl_level < g_bl_threshold) {
+				backlight_device_set_brightness(ctrl_pdata->raw_bd,
+					WLED_MAX_LEVEL_ENABLE * bl_level / g_bl_threshold);
+				bl_wled_enable = false;
+				bl_level = g_bl_threshold;
+			} else {
+				backlight_device_set_brightness(ctrl_pdata->raw_bd,
+					WLED_MAX_LEVEL_ENABLE);
+				bl_wled_enable = true;
+			}
+		}
+#endif
 		if (!mdss_dsi_sync_wait_enable(ctrl_pdata)) {
 			mdss_dsi_panel_bklt_dcs(ctrl_pdata, bl_level);
 			break;
@@ -2816,6 +2850,9 @@ int mdss_panel_parse_bl_settings(struct device_node *np,
 								 __func__);
 			}
 		} else if (!strcmp(data, "bl_ctrl_dcs")) {
+	#ifdef CONFIG_BACKLIGHT_QCOM_SPMI_WLED
+			dsi_panel_wled_register(ctrl_pdata);
+	#endif
 			ctrl_pdata->bklt_ctrl = BL_DCS_CMD;
 			data = of_get_property(np,
 				"qcom,mdss-dsi-bl-dcs-command-state", NULL);
